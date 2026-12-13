@@ -1,6 +1,17 @@
 """Self-checks: section properties, sign conventions, orientation mapping, statics."""
 import math, numpy as np
 from peb_frame_model import *
+from banded import BandedSPD
+
+# Two unit springs in series, fixed left. Columns: tip load, then middle load.
+K = np.array([[2., -1.], [-1., 1.]])
+rows, cols = K.nonzero()
+pattern = BandedSPD(2, rows, cols)
+band = pattern.band(K[rows, cols], pattern.scatter(rows, cols))
+forces = np.array([[0., 1.], [1., 0.]])
+displacements = pattern.solve(pattern.factor(band), forces)
+np.testing.assert_allclose(displacements, [[1., 1.], [2., 1.]], rtol=1e-12)
+np.testing.assert_allclose(pattern.matvec_band(band, displacements[:, 0]), forces[:, 0], atol=1e-12)
 
 def P(tw, bf, tf, bf2=None, tf2=None):
     return Plates(tw, bf, tf, bf2 or bf, tf2 or tf)
