@@ -10,9 +10,10 @@ Clauses (IS 800:2007 - check against your copy): Table 2 (classification), Table
 7.1.2 (compression, Table 7/10 buckling curves), 8.2.1.2 (Md), 8.2.2 (LTB), 8.4 (shear incl. 8.4.2.2(a)
 simple post-critical web buckling), 9.2.2 (high shear), 9.3.1 (section, linear form),
 9.3.2.2 (member buckling, My = 0).
-Slender-web option (slender_web=True), used only where the web exceeds the Table 2 semi-compact limit:
-    3.7.2   slender webs designed per 8.2.1.1 (flexure) and 8.4.2.2 (shear)
-    8.2.1.1(a) moment and axial force resisted by the flanges only; web resists shear only (8.4)
+8.2.1.1(a), Amendment 1: above 67 eps use the flanges for M and N, the web for shear,
+    even at low shear and for compact webs. No combined web stress credit under (b).
+Slender-web option (slender_web=True): allows a Class 4 web subject to
+    3.7.2, 8.2.1.1(a), 8.4.2.2 and the following additional web limits:
     8.6.1.1(a) d/tw <= 200 eps_w (no transverse stiffeners, web welded to both flanges)
     8.6.1.2(a) d/tw <= 345 eps_f^2 (compression flange buckling into the web)
 Transverse stiffeners (c = spacing, None = stiffeners at supports only):
@@ -152,6 +153,11 @@ def end_post(d: float, tw: float, bf: float, fy: float, c: float, Rtf: float, Mt
     return None
 
 
+def flange_only_depth(p: Plates, fy: float) -> float:
+    """Total depth (m) at d/tw = 67 epsilon, IS 800:2007 8.2.1.1, Amendment 1."""
+    return p.tf_in + p.tf_out + 67 * math.sqrt(250.0 / fy) * p.tw
+
+
 def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: float, L_z: float,
                slender_web: bool = False, c=None, tension_field: bool = False) -> dict:
     """L_in / L_out: LTB lengths when the inner / outer flange is in compression (restraint spacing).
@@ -201,10 +207,18 @@ def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: f
              flange_in=p.bf_in / 2 / p.tf_in, flange_out=p.bf_out / 2 / p.tf_out,
              ltb={cls: dict(inner=ltb(L_in, bz), outer=ltb(L_out, bz))
                   for cls, bz in (("plastic", s["Zp"]), ("elastic", Ze))})
-    if slender_web:
-        cap.update(web86=web_limit_86(d, c, eps, eps),                # 8.6.1.1, 8.6.1.2 (same grade)
-                 Pdz_f=pd(L_z, rz, CURVE_Z, Af_in + Af_out)[0], Pdy_f=pd(L_y, ry, CURVE_Y, Af_in + Af_out)[0],
-                 ltb_f=dict(inner=ltb(L_in, Zf), outer=ltb(L_out, Zf)))
+    cap["flanges_only"] = D > flange_only_depth(p, fy)
+    if cap["flanges_only"] or slender_web:
+        # Table 2: precompute both flange-pair moduli; web class depends on axial force.
+        Af = Af_in + Af_out
+        yf = p.tf_in / 2 + hf * Af_out / Af
+        If = (Af_in * p.tf_in**2 + Af_out * p.tf_out**2) / 12 + hf**2 * Af_in * Af_out / Af
+        Zef = min(Zf, If / max(yf, D - yf))
+        Zb = min(Zf, 1.2 * Zef) if max(cap["flange_in"], cap["flange_out"]) <= 9.4 * eps else Zef
+        cap.update(web86=web_limit_86(d, c, eps, eps), Md_f=Zb * f / GM0, Md_fe=Zef * f / GM0,
+                   Pdz_f=pd(L_z, rz, CURVE_Z, Af)[0], Pdy_f=pd(L_y, ry, CURVE_Y, Af)[0],
+                   ltb_f=dict(inner=ltb(L_in, Zb), outer=ltb(L_out, Zb)),
+                   ltb_fe=dict(inner=ltb(L_in, Zef), outer=ltb(L_out, Zef)))
     return cap
 
 
@@ -244,8 +258,8 @@ def ratios(c: dict, N: float, V: float, M: float) -> dict:
     r2 = max(N, 0.0) / c["A"] / (f / GM0)                   # Table 2 web limits with axial
     web3, web2 = max(126 * eps / (1 + 2 * r2), 42 * eps), max(105 * eps / (1 + 1.5 * r2), 42 * eps)
     web = c["d"] / c["tw"] / web3
-    if c["slender_web"] and web > 1:                        # slender web -> 8.2.1.1(a) flanges only
-        return _flanges_only(c, N, V, M, flange)
+    if c["flanges_only"] or (c["slender_web"] and web > 1):
+        return _flanges_only(c, N, V, M, flange, web, c["d"] / c["tw"] > web2)
     # with the slender-web option a web past the class 3 limit is designed by 8.2.1.1(a) instead,
     # so here only the flange class is a constraint
     slender = max(0.0 if c["slender_web"] else web, flange / (13.6 * eps))
@@ -292,19 +306,25 @@ def ratios_v(c: dict, N, V, M) -> dict:
     Kz = np.minimum(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
     out = dict(cls=slender, shear=Va / Vd, section=np.abs(N) / c["Nd"] + Ma / Md, buckling_y=P / c["Pdy"] + Ma / Mltb,
                buckling_z=nz + Kz * Ma / Mltb)
-    if c["slender_web"]:
-        fl = web > 1                                       # slender web -> 8.2.1.1(a) flanges only
+    if c["flanges_only"] or c["slender_web"]:
+        fl = c["flanges_only"] | (web > 1)
         if fl.any():
             Ac = np.where(pos, c["Af_in"], c["Af_out"])
             At = np.where(pos, c["Af_out"], c["Af_in"])
             Fm = Ma / c["hf"]
             Fc, Ft = N * Ac / (Ac + At) + Fm, N * At / (Ac + At) - Fm
             fd = f / GM0
-            Ml = np.minimum(np.where(pos, c["ltb_f"]["inner"], c["ltb_f"]["outer"]), c["Mfd"])
+            elastic = c["d"] / c["tw"] > web2
+            Mf = np.where(elastic, c["Md_fe"], c["Md_f"])
+            lt_f, lt_fe = c["ltb_f"], c["ltb_fe"]
+            Ml = np.minimum(Mf, np.where(elastic, np.where(pos, lt_fe["inner"], lt_fe["outer"]),
+                                         np.where(pos, lt_f["inner"], lt_f["outer"])))
             nzf = P / c["Pdz_f"]
             Kzf = np.minimum(1 + (c["lam_z"] - 0.2) * nzf, 1 + 0.8 * nzf)
-            alt = dict(cls=np.maximum(c["d"] / c["tw"] / c["web86"], flange / (13.6 * eps)), shear=Va / Vd,
-                       section=np.maximum(np.abs(Fc) / (Ac * fd), np.abs(Ft) / (At * fd)),
+            cls = np.maximum(c["d"] / c["tw"] / c["web86"], flange / (13.6 * eps))
+            section = np.maximum(np.abs(Fc) / (Ac * fd), np.abs(Ft) / (At * fd))
+            alt = dict(cls=cls if c["slender_web"] else np.maximum(cls, web), shear=Va / Vd,
+                       section=np.maximum(section, np.abs(N) / ((Ac + At) * fd) + Ma / Mf),
                        buckling_y=P / c["Pdy_f"] + Ma / Ml, buckling_z=nzf + Kzf * Ma / Ml)
             out = {k: np.where(fl, alt[k], out[k]) for k in out}
     return out
@@ -442,7 +462,7 @@ def angle_ratios_v(c: dict, N, V, M) -> dict:
                 buckling_y=P / c["Pdy"] + mr, buckling_z=nz + Kz * mr)
 
 
-def _flanges_only(c: dict, N: float, V: float, M: float, flange: float) -> dict:
+def _flanges_only(c: dict, N: float, V: float, M: float, flange: float, web: float, elastic: bool) -> dict:
     """8.2.1.1(a): M and N taken by the flanges, web carries shear only (no 9.2.2 interaction)."""
     eps, f = c["eps"], c["f"]
     comp_in = M >= 0                                        # inner flange in compression
@@ -451,13 +471,15 @@ def _flanges_only(c: dict, N: float, V: float, M: float, flange: float) -> dict:
     Fc, Ft = N * Ac / (Ac + At) + Fm, N * At / (Ac + At) - Fm  # + = compression
     fd = f / GM0
     P, Ma = max(N, 0.0), abs(M)
-    Mltb = min(c["ltb_f"]["inner" if comp_in else "outer"], c["Mfd"])
+    Mf = c["Md_fe"] if elastic else c["Md_f"]
+    lt = c["ltb_fe"] if elastic else c["ltb_f"]
+    Mltb = min(lt["inner" if comp_in else "outer"], Mf)
     nz = P / c["Pdz_f"]
     Kz = min(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
     return dict(
-        cls=max(c["d"] / c["tw"] / c["web86"], flange / (13.6 * eps)),   # 8.6.1 web, Table 2 flange
+        cls=max(c["d"] / c["tw"] / c["web86"], flange / (13.6 * eps), 0.0 if c["slender_web"] else web),
         shear=abs(V) / shear_capacity(c, N, M),
-        section=max(abs(Fc) / (Ac * fd), abs(Ft) / (At * fd)),
+        section=max(abs(Fc) / (Ac * fd), abs(Ft) / (At * fd), abs(N) / ((Ac + At) * fd) + Ma / Mf),
         buckling_y=P / c["Pdy_f"] + Ma / Mltb,
         buckling_z=nz + Kz * Ma / Mltb)
 
@@ -468,19 +490,41 @@ if __name__ == "__main__":
     c = capacities(0.6, p, 250.0, 0.5, 0.5, 0.5, 0.5)
     Zp = 2 * 0.2 * 0.012 * (0.6 - 0.012) / 2 + 0.006 * (0.6 - 0.024) ** 2 / 4
     assert abs(c["Zp"] - Zp) / Zp < 1e-9
-    Md = Zp * 250e3 / 1.1
+    # Compact web but d/tw = 96 > 67: method (a) even at zero shear.
+    Md = 0.2 * 0.012 * 0.588 * 250e3 / 1.1
     r = ratios(c, 0.0, 0.0, Md)
     assert abs(r["section"] - 1) < 1e-9 and abs(r["buckling_y"] - 1) < 1e-9, r
-    # web d/tw = 96 (fy 250, eps 1): 84 < 96 <= 105 -> class 2, so Zp is used and the class ratio passes
     assert r["cls"] < 1
     # shear: d/tw = 96 > 67 -> web buckling governs; tau_b by hand
     tcr = 5.35 * math.pi ** 2 * 2e8 / (12 * 0.91 * 96 ** 2)
     lw = math.sqrt(250e3 / (math.sqrt(3) * tcr))
     tb = (1 - 0.8 * (lw - 0.8)) * 250e3 / math.sqrt(3) if lw < 1.2 else 250e3 / (math.sqrt(3) * lw ** 2)
     assert abs(c["Vd"] - min(0.576 * 0.006 * 250e3 / math.sqrt(3), 0.576 * 0.006 * tb) / 1.1) < 1e-6   # Av = d tw
+    # Amendment 1: equality stays gross. Shear susceptibility is separate from Class 4.
+    edge = Plates(.008, .125, .012, .125, .012)
+    at = capacities(.560, edge, 250, 1, 1, 1, 1)
+    over = capacities(.560001, edge, 250, 1, 1, 1, 1, c=.2)
+    assert not at["flanges_only"] and over["flanges_only"]
+    assert math.isclose(ratios(at, 0, 0, 1)["section"], 1.1 / (min(at["Zp"], 1.2 * at["Ze"]) * 250e3))
+    # T1 member 20001, deep end. Independent geometry and STAAD 2026 TRACK 2 capacity.
+    knee = capacities(.675, edge, 345, 2.512, 1.256, 2.512, 7.537)
+    assert math.isclose(knee["Md_f"], 994500e-9 * 345e3 / 1.1)
+    assert math.isclose(knee["ltb_f"]["inner"], 189.418, abs_tol=.001)
+    check = ratios(knee, 44.69, 84.506, 220.037)
+    assert check["cls"] < 1 and check["buckling_y"] > 220.037 / 189.418
+    assert math.isclose(check["section"], (44.69 / .003 + 220.037 / .0009945) * 1.1 / 345e3)
+    # Column 10004: semi-compact flange pair, elastic I / extreme fibre distance.
+    column = capacities(.675, Plates(.008, .175, .008, .175, .008), 345, 3, 1.5, 3, 6)
+    assert math.isclose(column["Md_f"], 922776.987654321e-9 * 345e3 / 1.1)
+    # Semi-compact web under compression controls even with compact flanges.
+    semi_web = capacities(.55, Plates(.006, .175, .012, .175, .012), 345, 3, 1.5, 3, 6)
+    pair_ze = 2 * .175 * .012 * (.269**2 + .012**2 / 12) / .275
+    pair = ratios(semi_web, 88.96, -34.96, 210.76)
+    assert math.isclose(pair["section"], (88.96 / .0042 + 210.76 / pair_ze) * 1.1 / 345e3)
+    assert pair["buckling_y"] > 1
     # long unrestrained inner flange -> LTB reduces capacity; axial adds
     c2 = capacities(0.6, p, 250.0, 6.0, 1.5, 6.0, 12.0)
-    assert c2["ltb"]["plastic"]["inner"] < c2["ltb"]["plastic"]["outer"] < Md + 1e-9
+    assert c2["ltb_f"]["inner"] < c2["ltb_f"]["outer"] < Md + 1e-9
     r2 = ratios(c2, 100.0, 0.0, 0.5 * Md)
     assert r2["buckling_y"] > r2["section"]
     # slender web -> class ratio > 1
@@ -489,7 +533,8 @@ if __name__ == "__main__":
     ps = Plates(0.005, 0.25, 0.014, 0.25, 0.014)
     cs = capacities(1.0, ps, 250.0, 0.5, 0.5, 0.5, 0.5, slender_web=True)
     assert ratios(capacities(1.0, ps, 250.0, 0.5, 0.5, 0.5, 0.5), 0, 0, 1)["cls"] > 1   # rejected by default
-    Mf = 0.25 * 0.014 * (1.0 - 0.014) * 250e3 / 1.1                # flange couple, hand calc
+    # Slender web: conservatively use the elastic modulus of the flange pair.
+    Mf = 2 * 0.25 * 0.014 * (0.493**2 + 0.014**2 / 12) / 0.5 * 250e3 / 1.1
     rs = ratios(cs, 0.0, 0.0, Mf)
     assert rs["cls"] < 1 and abs(rs["section"] - 1) < 1e-9 and abs(rs["buckling_y"] - 1) < 1e-9, rs
     rs2 = ratios(cs, 200.0, 0.0, 0.5 * Mf)                         # axial shared by flanges by area
@@ -574,7 +619,7 @@ if __name__ == "__main__":
     for cv in (capacities(0.9, thin, 345.0, 1.5, 3.0, 1.5, 6.0),
                capacities(0.9, thin, 345.0, 1.5, 3.0, 1.5, 6.0, slender_web=True),
                capacities(0.9, thin, 345.0, 1.5, 3.0, 1.5, 6.0, slender_web=True, c=1.0, tension_field=True),
-               ct, cda):
+               at, over, knee, column, semi_web, ct, cda):
         sc = ratios if "ltb" in cv else angle_ratios if "Zp" not in cv else tube_ratios
         vf = ratios_v if "ltb" in cv else angle_ratios_v if "Zp" not in cv else tube_ratios_v
         rv = vf(cv, Nv, Vv, Mv)

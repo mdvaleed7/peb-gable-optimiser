@@ -54,12 +54,49 @@ S["wind"]["cases"] = [dict(label="+X", walls=[0.7, -0.3], roof=[-0.9, -0.4])]
 S["wind"]["cpi"] = [0.2]
 S["templates"]["raf_ext"] = dict(knots=[0, 0.5, 1], D=[700, 450, 450], plates=[[8, 250, 14], [6, 200, 10]])
 S["templates"]["col_ext"] = dict(knots=[0, 1], D=[400, 700], plates=[[8, 250, 14]])
+# Interior moment under UDL: wL^2/8 = 20 kNm. The same physical depth
+# transition is at grid fractions 0.30 and 0.70 on opposite orientations.
+for reverse in (False, True):
+    a, b = (.700, .500) if reverse else (.500, .700)
+    member = dict(j=2, D_a=a, D_b=b, reversed=reverse, sign_ic=1, L=4,
+                  plates=dict(tw=.008, bf_in=.125, tf_in=.012, bf_out=.125, tf_out=.012))
+    points = [(2 + reverse, 10, 20, 0, 7), (3 - reverse, 0, -20, 0, 7)]
+    depths = o._taper_stations(member, points, 250)
+    assert points[2] == (2.5, 5, 0, 20, 7)
+    np.testing.assert_allclose(points[3], [2.7 if reverse else 2.3, 7, 8, 16.8, 7])
+    assert depths[points[3][0]] > .560
+
+# Constant section, M(t) = 40t - 80t^2 kNm, maximum 5 kNm at quarter length.
+plain = dict(member, D_a=.5, D_b=.5, reversed=False)
+points = [(2, 0, 10, 0, 7), (3, 0, -30, -40, 7)]
+o._taper_stations(plain, points, 250)
+assert points[2] == (2.25, 0, 0, 5, 7)
+
+# Original false pass, T1: all ten members rejected by STAAD must fail here too.
+old = dict(col_ext=dict(knots=[0, 1], D=[200, 675], plates=[[8, 175, 8]]),
+           raf_ext=dict(knots=[round(k / 6, 6) for k in range(7)], D=[675, 375, 375, 350, 350, 425, 450],
+                        plates=[[8, 125, 12]] * 2 + [[4, 125, 6]] * 2 + [[5, 125, 6]] * 2))
+bad = o.evaluate(S, old)
+expected = {10003, 10004, 10103, 10104, 20001, 20005, 20006, 20101, 20102, 20106}
+assert not bad["ok"] and expected <= {x["member"] for x in bad["rows"] if x["ratio"] > 1}
+with patch.object(o, "VEC_MIN", 0):
+    vec = o.evaluate(S, old)
+assert math.isclose(vec["viol"], bad["viol"]) and math.isclose(vec["max_ratio"], bad["max_ratio"])
+
 start = o.evaluate(S, {t: S["templates"][t] for t in o.active_templates(S)})
 out = o.optimise(S, log=lambda s: None, shake_passes=0, workers=1)
 res = out["result"]
 assert res["ok"] and res["max_ratio"] <= 1.0 + 1e-9, res["max_ratio"]
 assert res["weight"] < start["weight"], (res["weight"], start["weight"])
 assert all(math.isfinite(x["ratio"]) for x in res["rows"])
+groups = o.variables(S, list(out["design"]), out["design"])
+indices = o.encode(S, out["design"], groups)
+for i, value in enumerate(indices):
+    if value:
+        trial = indices.copy()
+        trial[i] -= 1
+        neighbour = o.evaluate(S, o.decode(S, groups, trial, out["design"]), buckling=False)
+        assert not neighbour["ok"] or neighbour["cost"] >= res["cost"] - 1e-6
 print(f"single span: {start['weight']:.0f} -> {res['weight']:.0f} kg, max D/C {res['max_ratio']:.3f}, "
       f"{out['evals']} analyses")
 
@@ -220,7 +257,8 @@ assert sum(1 for c in mc.uls if any(lc in mc.lc_cl for lc, _ in c["pairs"])) == 
 rc = o.evaluate(C, dC)
 assert {x["check"] for x in rc["rows"] if x["line"].startswith("K1")} == {"crane drift H/200", "rail spread 10mm"}
 # combination screening (search): every combination = the full check; a subset can only report less
-gov = {x["lc"] for x in rc["rows"] if x["lc"] in {c["lc"] for c in mc.uls}}
+gov = o._governing_cases(rc["rows"]) & {c["lc"] for c in mc.uls}
+assert 0 < len(gov) < len(mc.uls)
 r_all = o.evaluate(C, dC, only=frozenset(c["lc"] for c in mc.uls))
 r_gov = o.evaluate(C, dC, only=frozenset(gov))
 assert r_all["screened"] and not rc["screened"]
@@ -241,7 +279,7 @@ print(f"truss sizing: seed {d_seed['truss']['ext']} -> {d_fsd['truss']['ext']}, 
 with tempfile.TemporaryDirectory() as td:
     ps = o.export_std(C, dC, td, log=lambda s: None)
     u, sl = ps["ULS"].read_text(), ps["SLS"].read_text()
-    for key in ("PDELTA", "CODE IS800 LSD", "FYLD 345000", "FU 490000", "STP 2", "LZ ", "LY ", "LX ", "TRACK 2",
+    for key in ("PDELTA", "CODE IS800 LSD", "FYLD 345000", "FU 490000", "STP 2", "MTH 2 MEMB", "LZ ", "LY ", "LX ", "TRACK 2",
                 "CHECK CODE ALL", " MZ "):
         assert key in u, key
     for key in ("span/180", "H/150", "rail gauge", "LOAD LIST", "PRINT JOINT DISPLACEMENTS LIST"):
@@ -355,8 +393,17 @@ failed = dict(ok=False, staad_max=1.349, staad_fail=[20001], staad_slender=[], p
 passed = dict(failed, ok=True, staad_max=.939, staad_fail=[])
 with tempfile.TemporaryDirectory() as td, patch.object(o, "optimise", search), \
         patch.object(o, "staad_verify", side_effect=[failed, passed]):
-    retry = o.optimise_verified(small, td, log=lambda _: None)
+    retry = o.optimise_verified(small, td, log=lambda _: None, rounds=2)
 assert np.allclose(targets, [1, .995 / 1.349]) and len(targets) == 2 and o._feasible(retry)
+
+# Final trim may replace a verified retry only with fresh passing STAAD results.
+for final in (passed, failed, RuntimeError("incomplete")):
+    lighter = dict(opt, result=dict(base, cost=base["cost"] - 1))
+    with tempfile.TemporaryDirectory() as td, patch.object(o, "optimise", search), \
+            patch.object(o, "_search", return_value=lighter), \
+            patch.object(o, "staad_verify", side_effect=[failed, passed, final]):
+        best = o.optimise_verified(small, td, log=lambda _: None)
+    assert o._feasible(best) and (best is lighter) == (final is passed)
 
 
 cost = o.installed_cost(small, base)

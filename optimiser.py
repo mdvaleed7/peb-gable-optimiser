@@ -77,7 +77,7 @@ from banded import BandedSPD  # noqa: E402
 
 from is800 import (GM0, angle_capacities, angle_ratios, angle_ratios_v, capacities, double_angle, end_post, ratios,
                    ratios_v, shear_capacity, stiffener, stiffener_fqd, tf_weld, tube_capacities, tube_ratios, tube_ratios_v,
-                   web_point_load)
+                   flange_only_depth, web_point_load)
 from peb_frame_model import (RHO_STEEL, Crane, FrameInput, FrameModel, LinearFrame2D, Loads, Plates, Profile, Truss,
                              WindCase, _ranges, design_wind_pressure, end_forces_to_stations)
 
@@ -348,6 +348,40 @@ K_STIFF = (1, 2, 3)     # stiffener spacing c = sub-member length / k  (k = 1: a
 VEC_MIN = 24          # points per station above which the IS 800 checks run vectorised (numpy call overhead)
 
 
+def _taper_stations(m, pts, fy):
+    """Add interior checks in grid order; forces arrive in STAAD start-to-end order."""
+    a, b, j = m["D_a"], m["D_b"], m["j"]
+    depths = {j: a, j + 1: b}
+    if a != b:
+        depths[j + 0.5] = (a + b) / 2
+    limit = flange_only_depth(Plates(**m["plates"]), fy)
+    if min(a, b) <= limit < max(a, b):
+        # Check immediately on the weaker, flange-only side of the discontinuity.
+        deep = math.nextafter(limit, math.inf)
+        station = j + (deep - a) / (b - a)
+        if j < station < j + 1:
+            depths[station] = deep
+    fixed = [z for z in depths if j < z < j + 1]
+    for (_, n0, v0, m0, lc), (_, n1, v1, m1, _) in zip(pts[::2], pts[1::2]):
+        # M(t) = M0 + t (M1 - M0) + k t (1 - t), exact for a first-order UDL.
+        # Retain the actual second-order end moments when interpolating P-Delta results.
+        k = m["sign_ic"] * m["L"] * (v0 - v1) / 2
+        stations = fixed
+        if abs(m1 - m0) < abs(k):
+            peak = 0.5 + (m1 - m0) / (2 * k)
+            z = j + (1 - peak if m["reversed"] else peak)
+            if z not in fixed and j < z < j + 1:
+                depths[z] = a + (z - j) * (b - a)
+                stations = [*fixed, z]
+        for station in stations:
+            t = station - j
+            if m["reversed"]:
+                t = 1 - t
+            pts.append((station, n0 + t * (n1 - n0), v0 + t * (v1 - v0),
+                        m0 + t * (m1 - m0) + k * t * (1 - t), lc))
+    return depths
+
+
 def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = None, posts=None, uls=None) -> dict:
     """ends(lc) -> {member: (start[6], end[6])} STAAD local, second order; disp(lc) -> {node: (ux, uy)} m.
     Each sub-member is one decision: k (stiffeners at spacing L/k, 0 = none) and the shear method, 8.4.2.2(a)
@@ -370,6 +404,7 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
     E = {c["lc"]: ends(c["lc"]) for c in (mdl.uls if uls is None else uls)}
     pts = {m["id"]: [(j, N, V, M, lc) for lc, Ec in E.items() for j, N, V, M in end_forces_to_stations(m, *Ec[m["id"]])]
            for m in mdl.members}
+    depths = {m["id"]: _taper_stations(m, pts[m["id"]], fy) for m in mdl.members if not m.get("sec")}
     pts_all = pts
     trials = {}
 
@@ -384,19 +419,20 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
         if (k and sd is None) or (tf and c < d_web):                    # 8.4.2.2(b) needs c/d >= 1
             trials[key] = None
             return None
-        caps = {j: capacities(ln["stations"][j]["D"], P, fy, *Ls[mid], sw, c, tf) for j in {pt[0] for pt in pts[mid]}}
+        by_depth = {D: capacities(D, P, fy, *Ls[mid], sw, c, tf) for D in set(depths[mid].values())}
+        caps = {j: by_depth[D] for j, D in depths[mid].items()}
         worst, vmax, vtf = {}, 0.0, math.inf
         if len(pts[mid]) <= VEC_MIN * len(caps):   # few combinations (screened search): scalar checks
             for j, N, V, M, lc in pts[mid]:
                 r = ratios(caps[j], N, V, M)
                 chk = max(r, key=r.get)
                 if j not in worst or r[chk] > worst[j]["ratio"]:
-                    worst[j] = dict(line=m["line_name"], member=mid, j=j, D_mm=round(ln["stations"][j]["D"] * 1000),
+                    worst[j] = dict(line=m["line_name"], member=mid, j=j, D_mm=round(depths[mid][j] * 1000),
                                     check=chk, ratio=r[chk], lc=lc, N=N, V=V, M=M, stiff_k=k, tension_field=tf)
                 vmax = max(vmax, abs(V))
         else:                                      # every combination of a station at once (numpy)
             Pt = np.array(pts[mid], dtype=float)
-            J = Pt[:, 0].astype(int)
+            J = Pt[:, 0]
             ck, val, names = np.zeros(len(J), dtype=int), np.zeros(len(J)), None
             for jj in caps:
                 sel = np.nonzero(J == jj)[0]
@@ -407,16 +443,18 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
                 val[sel] = R[ck[sel], np.arange(len(sel))]
             order = np.lexsort((-val, J))          # per station: largest ratio, first in point order on ties
             first = np.r_[True, J[order][1:] != J[order][:-1]]
-            pick = {int(J[i]): int(i) for i in order[first]}
+            pick = {J[i]: int(i) for i in order[first]}
             for jj in dict.fromkeys(J.tolist()):
                 i = pick[jj]
                 j, N, V, M, lc = pts[mid][i]
-                worst[jj] = dict(line=m["line_name"], member=mid, j=j, D_mm=round(ln["stations"][j]["D"] * 1000),
+                worst[jj] = dict(line=m["line_name"], member=mid, j=j, D_mm=round(depths[mid][j] * 1000),
                                  check=names[ck[i]], ratio=float(val[i]), lc=lc, N=N, V=V, M=M, stiff_k=k,
                                  tension_field=tf)
             vmax = float(np.max(np.abs(Pt[:, 2])))
         if tf:                                     # tension-field shear is not monotone in N, M: all combinations
             vtf = min(shear_capacity(caps[j], N, M) for j, N, V, M, lc in pts_all[mid])
+        for j, row in worst.items():
+            row["flanges_only"] = caps[j]["flanges_only"]
         trials[key] = t = dict(member=mid, k=k, tf=tf, c=c, sd=sd, caps=caps, worst=worst, vmax=vmax, vtf=vtf,
                                vd_a=min(cp["Vd"] for cp in caps.values()),
                                mx=max(w["ratio"] for w in worst.values()))
@@ -637,7 +675,7 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
             it["Fx"] = Fx
             rows.append(dict(line=key[0], member=it["member"], j=int(round(key[1])), D_mm=round(it["D"] * 1000),
                              check="stiffener bearing 8.7.5.2", ratio=ratio, lc=0, N=Fx, V=0.0, M=0.0,
-                             stiff_k=0, tension_field=False))
+                             stiff_k=choice[it["member"]]["k"], tension_field=choice[it["member"]]["tf"]))
     tfm = sorted(t["member"] for t in choice.values() if t["tf"])
     stiffeners = dict(layout={mid: t["k"] for mid, t in choice.items()}, tension_field=tfm,
                       end_posts=sorted(an["member"] for an in anchors if an.get("end_post")),
@@ -1240,13 +1278,27 @@ def decode(inp: dict, var: list, x: list, T: dict | None = None) -> dict:
     return _shape(inp, d)
 
 
+def _governing_cases(rows):
+    # Each load can have its own peak location. Learn the worst interior case
+    # per member rather than treating each moving peak as a fixed station.
+    cases, interior = set(), {}
+    for row in rows:
+        if row["j"] % 1 == 0:
+            cases.add(row["lc"])
+        else:
+            mid = row["member"]
+            if mid not in interior or row["ratio"] > interior[mid]["ratio"]:
+                interior[mid] = row
+    return cases | {row["lc"] for row in interior.values()}
+
+
 def _eval_stripped(args):
     """Worker: evaluate without the (unpicklable-heavy) model object."""
     inp, design, only = args
     r = evaluate(inp, design, only, buckling=False)
     summary = {k: r[k] for k in ("ok", "viol", "cost", "weight", "max_ratio")}
     if only is None:
-        summary["governing"] = {row["lc"] for row in r["rows"]}
+        summary["governing"] = _governing_cases(r["rows"])
     return summary
 
 
@@ -1462,11 +1514,20 @@ def _search(inp: dict, start: dict, log, stop, shake_passes, workers) -> dict:
                     log(f"  shake   {r['weight']:8.1f} kg  ({vlabel(var[i])} down)")
             if not improved:
                 break
+        # A batch can discover a better candidate off the accepted path. Finish from
+        # that incumbent, with no screening, until no single reduction saves cost.
+        x = list(min(memo, key=lambda y: _rank(memo[y])))
+        while f(x)["ok"] and not stop():
+            ys = [step(x, i, -1) for i, value in enumerate(x) if value]
+            cost = memo[tuple(x)]["cost"]
+            checks = fmany(ys, full=True)
+            saving = [(r["cost"], y) for y, r in zip(ys, checks) if r["ok"] and r["cost"] < cost - 1e-6]
+            if not saving:
+                break
+            x = min(saving)[1]
     finally:
         if pool:
             pool.shutdown(cancel_futures=True)
-    # Parallel batches can discover a better solution beyond a rejected step.
-    x = min(memo, key=lambda y: _rank(memo[y]))
     design = decode(inp, var, list(x), start)
     r = evaluate(inp, design)
     if r.get("error"):
@@ -1552,13 +1613,15 @@ def parse_code_check(text: str) -> dict:
 def _run(std: Path) -> str:
     anl = std.with_suffix(".ANL")
     anl.unlink(missing_ok=True)
-    subprocess.run([str(engine()), std.name], cwd=std.parent, timeout=1800, check=False)  # engine splits at spaces
+    subprocess.run([str(engine()), "STAAD", std.name, "/h"], cwd=std.parent, timeout=1800, check=False)
     if not anl.exists():
         raise RuntimeError(f"STAAD produced no {anl.name}; open {std.name} in STAAD.Pro to see why")
     text = anl.read_text(errors="ignore")
     errs = [ln.strip() for ln in text.splitlines() if re.search(r"\*+\s*ERROR", ln)]
     if errs:
         raise RuntimeError(f"{std.name}: " + " | ".join(errs[:5]))
+    if "END OF THE STAAD.Pro RUN" not in text:
+        raise RuntimeError(f"Incomplete STAAD analysis: {anl.name}")
     return text
 
 
@@ -1648,6 +1711,9 @@ def _design_block(mdl: FrameModel, inp: dict, r: dict) -> list:
         lx[mid] = Ls[mid][0] if max(m_ic) >= -min(m_ic) else Ls[mid][1]
     L = ["PARAMETER 1", "CODE IS800 LSD", f"FYLD {inp['fy'] * 1000:g} ALL",
          f"FU {inp.get('fu', 490.0) * 1000:g} ALL", "STP 2 ALL"]
+    welded = sorted(m["id"] for m in mdl.members if not m.get("sec"))
+    if welded:
+        L += _cmd("MTH 2 MEMB", welded)   # 8.2.1.1(a) even below the high shear threshold
     if inp["limits"]["dc_target"] != 1.0:
         L.append(f"RATIO {inp['limits']['dc_target']:g} ALL")
     tubes = sorted(m["id"] for m in mdl.members if m.get("sec") and m["sec"]["shape"] != "DA")
@@ -1761,6 +1827,29 @@ def optimise_verified(inp: dict, folder: Path, log=print, stop=lambda: False, ro
         log(f"STAAD forces: max D/C {v['max_ratio']:.3f} (target {target}); STAAD IS800 max ratio "
             f"{staad_max_text(v)}, {len(v['staad_fail'])} member(s) FAIL"
             + (f", {len(v['staad_slender'])} slender (checked by our 8.2.1.1(a) only)" if slender_web(inp) else "/slender"))
+        if v["ok"] and k and k + 1 < rounds and out["result"]["ok"] and not stop():
+            # The tighter retry can leave unnecessary steel. Trim under the original
+            # constraints, preserving the verified design and its files as a fallback.
+            minutes = inp["limits"].get("time_limit_min") or 0
+            deadline = time.monotonic() + 60 * minutes if minutes else math.inf
+
+            def done():
+                return stop() or time.monotonic() >= deadline
+
+            candidate = _search(inp, out["design"], log, done, 0, workers)
+            if not done() and candidate["result"]["ok"] and candidate["result"]["cost"] < out["result"]["cost"] - 1e-6:
+                trial = Path(folder) / "trim"
+                log(f"Checking lighter design at original target in {trial}")
+                try:
+                    check = staad_verify(inp, candidate["design"], trial, log=log)
+                except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    log(f"Trim verification incomplete: {exc}; retaining verified retry")
+                else:
+                    if check["ok"]:
+                        candidate.update(verify=check, verification_required=True)
+                        log(f"Verified trim: {candidate['result']['weight']:.2f} kg, STAAD max {staad_max_text(check)}")
+                        return candidate
+                    log("Trim failed verification; retaining verified retry")
         if v["ok"] or v["pdelta_warnings"]:
             break
         strength = max((row["ratio"] for row in v["rows"] if row["member"] and row["lc"]), default=0)
@@ -1793,7 +1882,8 @@ def report(inp: dict, out: dict) -> str:
          + (f"  [stiffeners {r['stiffeners']['n']} no., {r['stiffeners']['mass']:.0f} kg]" if r["stiffeners"]["n"] else ""),
          f"lambda_cr (gravity combos, elastic eigenvalue) {r['lam_cr_gravity']:.2f}; "
          "member forces from P-Delta analysis",
-         f"Internal checks: {'PASS' if r['ok'] else 'FAIL'}; strength target {inp['limits']['dc_target']:g}",
+         f"Internal checks: {'PASS' if r['ok'] else 'FAIL'}; strength target {inp['limits']['dc_target']:g}; "
+         f"peak ratio {r['max_ratio']:.6f}",
          "Preliminary search; no guarantee of global minimum or code compliance.", ""]
     if not out.get("verify") and not out.get("verification_required"):
         L.append("Internal checks only - not STAAD verified; tapered member capacities may differ.")
@@ -1816,6 +1906,8 @@ def report(inp: dict, out: dict) -> str:
         if t in _six(inp, d):
             L.append("    six sections from the ULS |M| envelope: D0>=D1>=D2>=D3=D4<=D5<=D6<=D0, D5 >= line D4-D6 "
                      "(no apex spike); plates change only at knots 2 and 4")
+    L.append("IS 800:2007 8.2.1.1(a): above d/tw = 67 epsilon, flanges resist axial force and bending.")
+    L.append("Taper checks include mid-depth and the flange-only transition; station numbers follow the grid.")
     if slender_web(inp):
         L.append(f"Slender-web option ON (IS 800 8.2.1.1(a)); unstiffened web d/tw limit min(200 eps_w, 345 eps_f^2) = "
                  f"{min(200 * math.sqrt(250 / inp['fy']), 345 * 250 / inp['fy']):.0f}"
@@ -1901,15 +1993,16 @@ def report(inp: dict, out: dict) -> str:
               f"{pu['P_pull']:.1f} kN pull",
               f"  purlins on stiffeners (load-carrying, 8.7.5): {pu['n_carry']}"
               + (f", of which {pu['n_extra']} stiffeners were added only for the purlin load" if pu["n_extra"] else "")]
-    L += ["", "GOVERNING CHECKS (worst 15)", f"  {'line':<7}{'mem':>6}{'st':>4}{'D':>6}  {'check':<16}{'D/C':>6}"
+    L += ["", "GOVERNING CHECKS (worst 15)", f"  {'line':<7}{'mem':>6}{'st':>8}{'D':>6}  {'check':<16}  {'web':<5}{'D/C':>6}"
           f"{'LC':>6}{'N kN':>9}{'V kN':>8}{'M kNm':>9}"]
     for x in sorted(r["rows"], key=lambda x: -x["ratio"] / x["limit"])[:15]:
-        L.append(f"  {x['line']:<7}{x['member']:>6}{x['j']:>4}{x['D_mm']:>6}  {x['check']:<16}{x['ratio']:6.3f}"
+        web = ("shear" if x["flanges_only"] else "gross") if "flanges_only" in x else "-"
+        L.append(f"  {x['line']:<7}{x['member']:>6}{x['j']:8.3f}{x['D_mm']:>6}  {x['check']:<16}  {web:<5}{x['ratio']:6.3f}"
                  f"{x['lc']:>6}{x['N']:9.1f}{x['V']:8.1f}{x['M']:9.1f}")
     v = out.get("verify")
     if v:
-        L += ["", f"STAAD VERIFICATION ({v['files']['ULS'].name}, P-Delta)",
-              f"  combined verification: {'PASS' if v['ok'] else 'FAIL'}; our max ratio on STAAD forces {v['max_ratio']:.3f}",
+        L += ["", f"STAAD VERIFICATION ({v['files']['ULS']}, P-Delta)",
+              f"  combined verification: {'PASS' if _feasible(out) else 'FAIL'}; our max ratio on STAAD forces {v['max_ratio']:.6f}",
               f"  STAAD IS800 LSD CHECK CODE: max ratio {staad_max_text(v)}, "
               f"FAIL members: {v['staad_fail'] or 'none'}"]
         if slender_web(inp):

@@ -35,7 +35,7 @@ column 350/450. Hand mass = 7850 [12(0.004 + 0.008 x 0.380) +
 Enumeration independently checks selection, not feasibility. Only the winner was run in STAAD
 for this restricted catalogue.
 
-### Live STAAD.Pro 2026 cross-check
+### Historical STAAD.Pro 2026 cross-check (before the tapered correction)
 
 Separate headless ULS PDELTA and SLS runs, 20 members per frame. Same T1 loads above.
 The six-section runs use the unrestricted catalogue, one worker and one shake pass.
@@ -53,6 +53,44 @@ STAAD reports section Zpz 1842 cm3 but bending intermediate Zp 994.5 cm3 and a g
 9.3.1.1 ratio 1.349. Matching forces does not resolve the different tapered resistance models.
 The retry passed all 20 STAAD checks. Replaying both rounds reproduced identical ULS/SLS
 input files and decisions. The retry is not proof of the lightest externally passing solution.
+
+## Tapered-member revalidation | 2026-12-13
+
+The earlier false pass was a resistance error. For 20001 at the deep end the engine used
+the gross properties below the Class 4 boundary, without the combined web check of method (b).
+The amended 8.2.1.1 trigger is independent of that boundary. See [the design decision](ENGINEERING_DECISIONS.md).
+Gross Zp = 1842.102 cm3; flange pair Zp = 994.500 cm3. At the exported LX of 2.512 m,
+the revised internal 8.2.2 capacity is 189.41792 kNm versus 189.418 kNm in TRACK 2.
+220.037 kNm exceeds both. The reported STAAD 9.3.1.1 ratio is consistent with
+(220.037 / 189.418)^2 = 1.3494. Do not interpret all interaction ratios as M/Md.
+
+Reproduction: use T1 above and the seed in test_optimiser.py, default options, no crane,
+`optimise_verified(S, folder, workers=1)`, target 1.0. SProStaad 2026, MTH 2, ULS PDELTA
+and linear SLS. Tabulated internal maxima include serviceability; STAAD code maxima do not.
+
+| Trial | Mass kg | Internal | Internal on STAAD forces | STAAD steel | STAAD failures |
+|---|---:|---:|---:|---:|---:|
+| Original false pass, rechecked | 1085.815 | 1.378273 | 1.379800 | 1.349 | 10/20 |
+| Corrected unrestricted search | 1158.296 | 0.993964 | 0.994243 | 0.939 | 0/20 |
+
+The control now rejects all ten STAAD failures plus four more. An intermediate 1156.403 kg
+trial was also rejected (1.012512) after accounting for semi-compact web classification.
+The selected design has 200/500 mm columns, plates 6x200x10, and 700/400/400/400/400/450/450 mm
+rafter depths in six equal segments, plate pairs 8x150x10, 4x150x8 and 5x150x8 (tw x bf x tf).
+No divergence warnings; maximum relative end-moment difference 0.285%. STAAD wind drift
+39.448 mm versus 40 mm allowed (LC 2002); internal drift 39.759 mm. Very little margin.
+
+Both steel checks govern at column 10004, LC 1002, on STAAD forces. The internal interaction
+is 89.20 / 752.023 + 196.36 / 224.250 = 0.994243. STAAD reports bending capacity 224.055 kNm,
+minor-axis compression capacity 1246 kN at the other end, and KLT 0.9929. The internal model
+uses flange area for axial resistance, gross radii, KLT = 1 and Cmz = 1. This is deliberately
+not a numerical clone of STAAD's member checks. Internal strength peak on internal forces: 0.992307.
+
+With the full catalogue, 1095 full trials and no retry were needed. All 14 distinct, lighter,
+single-step reductions were infeasible on a separate internal rerun. The 32-design restricted
+enumeration still gave 14 feasible designs and the same 1472.595 kg optimum. A separate
+120-interval sweep per member reproduced the final governing ratios with both sets of forces;
+it shares the capacity model and is not an independent stability solution.
 
 ## Limits
 

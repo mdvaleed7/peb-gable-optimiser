@@ -1,7 +1,7 @@
 # PEB multi-span 2D frame → STAAD.Pro (.std) + OpenSTAAD runner
 
-**Preliminary sizing only.** Internal station checks and STAAD's tapered-member checks can disagree
-even when the moments agree. A 15 m trial passed internally but failed 10 STAAD checks.
+**Preliminary sizing only.** A historical 15 m trial passed internally but failed 10 STAAD checks.
+The corrected web-buckling check rejects it. Internal and STAAD utilisations are not interchangeable.
 See [validation evidence and limits](docs/engineering/VALIDATION.md). Historical demo weights,
 timings and comparisons below are not guarantees for this revision.
 
@@ -31,6 +31,10 @@ Windows x64; for another OS build it there from the source zip.
   headless in SProStaad. Verification requires complete forces, check-node displacements and requested
   code checks. A numerical strength overrun can tighten the search target and trigger a fresh run;
   divergence, missing results or an unresolved governing failure cannot count as verified.
+  If a retry passes with a round to spare, a lower-cost trim at the original target is checked
+  in the `trim` subfolder. Only a fresh combined pass can replace the verified retry. The report
+  identifies the selected ULS file. A completed search tests all single catalogue reductions
+  at the search target; a time limit or manual stop can interrupt this step.
 - **Export .std** - ULS/SLS/BUCKLING files + station_map.json + design JSON + report for the current design.
   The ULS file carries the full design block (`export_std`): `PARAMETER / CODE IS800 LSD / FYLD / FU / STP 2`
   (welded), `LZ / LY / LX` per member from the optimiser's restraint layout, `TST 1` + `TSP c` (web stiffeners),
@@ -52,12 +56,18 @@ Restraints: purlins/girts hold the outer flange; fly braces at every n-th purlin
 interior columns are braced at the ends only. In-plane length = line length (sway is in the P-Delta forces).
 Verified on the demo seed: our P-Delta moments are within 0.5 % of STAAD PDELTA.
 
-**Slender webs** (Limits tab checkbox, `options.slender_web`): where d/tw exceeds the Table 2 semi-compact
-limit, IS 800 3.7.2 -> 8.2.1.1(a) is used: moment and axial force taken by the flanges only, web carries
-shear only (8.4.2.2(a) shear buckling). Web limited to d/tw <= min(200 eps_w (8.6.1.1a), 345 eps_f^2
-(8.6.1.2a)), no transverse stiffeners; slender flanges still rejected. STAAD's IS800 check passes slender
-sections on gross properties, so verify excludes STAAD "Section Class: Slender" members from STAAD's max
-ratio and lists them; our 8.2.1.1(a) check governs those. Demo: 4809 kg -> 4558 kg (-5.2 %).
+**Welded I-section web checks.** For d/tw > 67 sqrt(250/fy), the default method is
+IS 800:2007 8.2.1.1(a), Amendment 1. The flanges resist moment and axial force, the web
+resists shear. The export specifies `MTH 2` for welded I members. This is separate from the
+`slender_web` option, which permits Class 4 webs with 8.6.1 limits, not slender flanges.
+Gross geometry and flange-only resistance are distinct. Table 2 semi-compact sections use
+elastic rather than plastic flange-pair resistance. The report's web column distinguishes
+`shear` (flange-only resistance) from `gross` (whole section).
+
+Checks include ends, taper midpoint, the flange-only side of the threshold and internal peaks
+of a quadratic moment interpolation under uniform line loads. The interpolation uses P-Delta
+end actions, not an exact second-order solution inside each segment. Check actual bracing
+and tapered stability separately. Slender-web exceptions are listed, not counted as external checks.
 
 **Transverse web stiffeners** (Limits tab, `options.stiffeners` + `stiffener_penalty_kg`): each sub-member
 tries no stiffeners, then spacing c = L/1, L/2, L/3 (L = purlin/girt spacing; k = 1 puts them at the
