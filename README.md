@@ -27,7 +27,7 @@ Windows x64; for another OS build it there from the source zip.
 `python app.py` - desktop app. Enter frame / loads / Cpe / seed sections, then:
 - **Check seed** - one analysis of the seed sections, D/C-coloured frame + report.
 - **Optimise** - fast engine only (about 5-10 min on 11 cores for the 2-span demo).
-- **Optimise + STAAD verify** - then runs `<name>_ULS_PDELTA.std` (+ IS800 LSD CHECK CODE) and `<name>_SLS.std`
+- **Optimise + STAAD verify** - runs `<name>_ULS_PDELTA.std`, `<name>_ULS_MTH1.std` (welded I frames) and `<name>_SLS.std`
   headless in SProStaad. Verification requires complete forces, check-node displacements and requested
   code checks. A numerical strength overrun can tighten the search target and trigger a fresh run;
   divergence, missing results or an unresolved governing failure cannot count as verified.
@@ -58,7 +58,8 @@ Verified on the demo seed: our P-Delta moments are within 0.5 % of STAAD PDELTA.
 
 **Welded I-section web checks.** For d/tw > 67 sqrt(250/fy), the default method is
 IS 800:2007 8.2.1.1(a), Amendment 1. The flanges resist moment and axial force, the web
-resists shear. The export specifies `MTH 2` for welded I members. This is separate from the
+resists shear. The primary export specifies `MTH 2`; the companion ULS file changes only
+this setting to `MTH 1`. This is separate from the
 `slender_web` option, which permits Class 4 webs with 8.6.1 limits, not slender flanges.
 Gross geometry and flange-only resistance are distinct. Table 2 semi-compact sections use
 elastic rather than plastic flange-pair resistance. The report's web column distinguishes
@@ -73,6 +74,19 @@ columns and 1 otherwise. Check actual restraint and mode. The two envelope colum
 can differ by governing load, method and station. The export uses one LX per member
 from the highest bending/buckling utilisation; the solver switches by moment sign.
 Fly braces are counted from support to ridge, not from left to right on both slopes.
+
+**STAAD.Pro 2026 cross-check.** On the P12 ridge, the MTH 2 supported bending
+branch used the gross elastic modulus despite printing a flange-only intermediate
+modulus. MTH 1 used the flange modulus there. Do not infer a universal parameter
+mapping from this example. Both runs must have identical printed end forces and
+complete code checks. Each judged member must pass both settings; the higher
+ratio is shown. Verify both files, not just the primary ULS file. The report also
+shows the internal calculation with STAAD's single LX and a diagnostic at the
+rounded TRACK 2 station for unstiffened symmetric I sections. Neither replaces
+the sign-dependent internal checks. Local = section/flange stresses; Linear =
+axial yield ratio plus bending including lateral buckling. The 9.3.2.2 columns
+apply to compression; in tension the axial compression term is zero. See
+[individual comparison and limits](docs/engineering/VALIDATION.md#individual-member-comparison).
 
 For a local STAAD.Pro installation run `python validate_portals.py NEW_FOLDER` to repeat
 the four illustrative cases in [validation](docs/engineering/VALIDATION.md). This starts

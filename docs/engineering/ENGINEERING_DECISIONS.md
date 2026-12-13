@@ -80,3 +80,25 @@ or average their results. Treat a rounded 1.000 FAIL as failure and allow a tigh
 When shake passes are enabled, try one wider catalogue flange on exterior columns
 and re-trim; keep a better feasible incumbent. Stabilise the order of design variables
 for repeat runs. No assurance of a global minimum.
+
+## Member gap audit | 2026-12-13 | qualified review required
+
+India, IS 800:2007 + Amendment 1 (January 2012), 8.2.1.1(a), 8.2.2, 9.3.1.1,
+9.3.1.3 and 9.3.2.2. Before edits: P12 rafter 20005, LC 1001 at 7/12 of
+the exported member from the deep end. D = 500 - 33.3 x 7/12 = 480.575 mm,
+tw 5, flanges 150 x 8 mm, fy 345 MPa. d/tw = 92.915 > 67 epsilon.
+Gross Ze = 731573.25 mm3, hence Md = 229.448 kNm, exactly the MTH 2 printout.
+Its intermediate Ze 557084 mm3 instead gives 174.722 kNm. With identical
+geometry and loads, MTH 1 gave Md 175.766 kNm at midpoint, UR 0.859.
+MTH 2 at LX 1.100 m retained 0.661; LX 1.400 m gave 0.965 under 8.2.2.
+The perturbed lengths are diagnostics only. No justification for using the
+gross resistance under (a) or dropping the flange axial stress check.
+
+Preserve both STAAD settings as separate files and require both checks on
+eligible members. Explicit CMX and CMZ must reflect the uniform/sway assumptions.
+Use the conservative linear N/Nd + M/Md with the Section 8 strength including
+LTB in addition to flange-only stresses, not instead of them. The exemption
+for lambdaLT < 0.4 excludes equality; cap the plastic slenderness numerator at
+1.2 Ze fy. No change to restraint spacing to force agreement.
+[Code](https://ramganga.org.in/uploads/iscode/is8002007forsteel.pdf#page=64)
+and [STAAD parameters](https://docs.bentley.com/LiveContent/web/STAAD.Pro-v2026.0.0/Help/en/topics/Design_Codes/Indian_Codes/r-stpst_IS800-2007_Design_Parameters.html).

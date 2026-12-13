@@ -158,6 +158,11 @@ def flange_only_depth(p: Plates, fy: float) -> float:
     return p.tf_in + p.tf_out + 67 * math.sqrt(250.0 / fy) * p.tw
 
 
+def _lt_factor(lam):
+    """8.2.2(c): exemption is strictly below 0.4."""
+    return 1.0 if lam < 0.4 else chi(lam, ALPHA_LT)
+
+
 def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: float, L_z: float,
                slender_web: bool = False, c=None, tension_field: bool = False, *, sway=False) -> dict:
     """L_in / L_out: LTB lengths when the inner / outer flange is in compression (restraint spacing).
@@ -199,7 +204,7 @@ def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: f
 
     def ltb(side, bb_Zp):                       # 8.2.2: Md = beta_b Zp chi_LT fy / gm0
         lam = math.sqrt(bb_Zp * f / critical[side])
-        return (1.0 if lam <= 0.4 else chi(lam, ALPHA_LT)) * bb_Zp * f / GM0
+        return _lt_factor(lam) * bb_Zp * f / GM0
 
     Ze = min(s["Ze_in"], s["Ze_out"])
     Zf = min(Af_in, Af_out) * hf                 # flange-only plastic modulus (8.2.1.1(a))
@@ -211,7 +216,7 @@ def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: f
              flange_in=p.bf_in / 2 / p.tf_in, flange_out=p.bf_out / 2 / p.tf_out,
              mcr=critical, cmz=0.9 if sway else 1.0,
              ltb={cls: {side: ltb(side, bz) for side in critical}
-                  for cls, bz in (("plastic", s["Zp"]), ("elastic", Ze))})
+                  for cls, bz in (("plastic", min(s["Zp"], 1.2 * Ze)), ("elastic", Ze))})
     cap["flanges_only"] = D > flange_only_depth(p, fy)
     if cap["flanges_only"] or slender_web:
         # Table 2: precompute both flange-pair moduli; web class depends on axial force.
@@ -256,11 +261,13 @@ def shear_capacity(c: dict, N: float, M: float) -> float:
     return max(c["Vd"], v_tf(c, N, M) / GM0) if c["tf"] else c["Vd"]
 
 
-def _interaction(c, P, mr, nominal, critical, reduced=False):
+def _interaction(c, N, mr, nominal, critical, reduced=False):
     """9.3.2.2, My = 0. nominal = beta_b Zp fy (kNm), not the reduced design moment.
     CmLT = 1 bounds the uniform-load cases without assuming braces at mesh nodes.
-    P is compression only. Use the same equations in scalar and batch searches.
+    9.3.1 linear alternative uses absolute axial demand and Section 8 bending
+    strength; the two stability equations only include axial compression.
     """
+    P = np.maximum(N, 0.) if isinstance(N, np.ndarray) else max(N, 0.)
     if isinstance(reduced, np.ndarray):
         ny = P / np.where(reduced, c["Pdy_f"], c["Pdy"])
         nz = P / np.where(reduced, c["Pdz_f"], c["Pdz"])
@@ -271,7 +278,8 @@ def _interaction(c, P, mr, nominal, critical, reduced=False):
     lam = np.sqrt(np.minimum(1.0, ratio)) if isinstance(ratio, np.ndarray) else math.sqrt(min(1.0, ratio))
     klt = 1 - 0.1 * lam * ny / (1.0 - 0.25)
     kz = 1 + min(c["lam_z"] - 0.2, 0.8) * nz
-    return dict(bending=mr, buckling_y=ny + klt * mr, buckling_z=nz + kz * c["cmz"] * mr)
+    return dict(bending=mr, linear=abs(N) / c["Nd"] + mr,
+                buckling_y=ny + klt * mr, buckling_z=nz + kz * c["cmz"] * mr)
 
 
 def ratios(c: dict, N: float, V: float, M: float) -> dict:
@@ -294,12 +302,12 @@ def ratios(c: dict, N: float, V: float, M: float) -> dict:
         Md -= beta * max(Md - c["Mfd"], 0.0)
     side = "inner" if M >= 0 else "outer"
     Mltb = min(c["ltb"]["plastic" if plastic else "elastic"][side], Md)
-    nominal = (c["Zp"] if plastic else c["Ze"]) * f
+    nominal = (min(c["Zp"], 1.2 * c["Ze"]) if plastic else c["Ze"]) * f
     return dict(
         cls=slender,                                        # > 1 means Class 4 (rejected)
         shear=V / Vd,
         section=abs(N) / c["Nd"] + Ma / Md,                 # 9.3.1 linear interaction
-        **_interaction(c, max(N, 0.0), Ma / Mltb, nominal, c["mcr"][side]))
+        **_interaction(c, N, Ma / Mltb, nominal, c["mcr"][side]))
 
 
 def ratios_v(c: dict, N, V, M) -> dict:
@@ -324,9 +332,9 @@ def ratios_v(c: dict, N, V, M) -> dict:
     Mltb = np.minimum(np.where(plastic, np.where(pos, lt["plastic"]["inner"], lt["plastic"]["outer"]),
                                np.where(pos, lt["elastic"]["inner"], lt["elastic"]["outer"])), Md)
     critical = np.where(pos, c["mcr"]["inner"], c["mcr"]["outer"])
-    nominal = np.where(plastic, c["Zp"], c["Ze"]) * f
+    nominal = np.where(plastic, min(c["Zp"], 1.2 * c["Ze"]), c["Ze"]) * f
     out = dict(cls=slender, shear=Va / Vd, section=np.abs(N) / c["Nd"] + Ma / Md,
-               **_interaction(c, P, Ma / Mltb, nominal, critical))
+               **_interaction(c, N, Ma / Mltb, nominal, critical))
     if c["flanges_only"] or c["slender_web"]:
         fl = c["flanges_only"] | (web > 1)
         if fl.any():
@@ -345,7 +353,7 @@ def ratios_v(c: dict, N, V, M) -> dict:
             section = np.maximum(np.abs(Fc) / (Ac * fd), np.abs(Ft) / (At * fd))
             alt = dict(cls=cls if c["slender_web"] else np.maximum(cls, web), shear=Va / Vd,
                        section=np.maximum(section, np.abs(N) / ((Ac + At) * fd) + Ma / Mf),
-                       **_interaction(c, P, Ma / Ml, Mf * GM0, critical, reduced))
+                       **_interaction(c, N, Ma / Ml, Mf * GM0, critical, reduced))
             out = {k: np.where(fl, alt[k], out[k]) for k in out}
     return out
 
@@ -490,7 +498,7 @@ def _flanges_only(c: dict, N: float, V: float, M: float, flange: float, web: flo
     Fm = abs(M) / c["hf"]                                   # flange couple
     Fc, Ft = N * Ac / (Ac + At) + Fm, N * At / (Ac + At) - Fm  # + = compression
     fd = f / GM0
-    P, Ma = max(N, 0.0), abs(M)
+    Ma = abs(M)
     Mf = c["Md_fe"] if elastic else c["Md_f"]
     lt = c["ltb_fe"] if elastic else c["ltb_f"]
     Mltb = min(lt["inner" if comp_in else "outer"], Mf)
@@ -500,7 +508,7 @@ def _flanges_only(c: dict, N: float, V: float, M: float, flange: float, web: flo
         cls=max(c["d"] / c["tw"] / c["web86"], flange / (13.6 * eps), 0.0 if c["slender_web"] else web),
         shear=abs(V) / shear_capacity(c, N, M),
         section=max(abs(Fc) / (Ac * fd), abs(Ft) / (At * fd), abs(N) / ((Ac + At) * fd) + Ma / Mf),
-        **_interaction(c, P, Ma / Mltb, Mf * GM0, critical, reduced))
+        **_interaction(c, N, Ma / Mltb, Mf * GM0, critical, reduced))
 
 
 if __name__ == "__main__":
@@ -550,6 +558,25 @@ if __name__ == "__main__":
     assert math.isclose(result["buckling_y"], ny + (1 - .1 * .668023 * ny / .75) * mr, abs_tol=1e-6)
     assert math.isclose(result["buckling_z"], nz + (1 + .182792 * nz) * .9 * mr, abs_tol=1e-6)
     assert math.isclose(result["buckling_y"], .939, abs_tol=.0005)  # STAAD TRACK 2
+    # P12 20005, LC 1001 at 0.603 m: 500 -> 466.7 mm. MTH 1 TRACK 2.
+    ridge = capacities(.48335, Plates(.005, .15, .008, .15, .008), 345, 1.206, 1.206, 1.206, 6.03)
+    ridge_ur = ratios(ridge, 37.293, -8.465, -145.939)
+    z_pair = 2 * 150 * 8 * (237.675**2 + 8**2 / 12) / 241.675
+    assert math.isclose(ridge["Md_fe"], z_pair * 345 / 1.1e6)
+    assert math.isclose(ridge_ur["section"], (37293 / 2400 + 145939000 / z_pair) * 1.1 / 345)
+    assert abs(ridge_ur["buckling_y"] - .859) < .001
+    assert ridge_ur["section"] > ridge_ur["buckling_y"] > .661
+    assert _lt_factor(math.nextafter(.4, 0)) == 1
+    assert math.isclose(_lt_factor(.4), .8973207716724834)
+    # P24 20004 LC 1002, TRACK 2 Pdz and Mdz. lambda_z > 1 so the 0.8 nz cap binds.
+    rafter = capacities(.275, Plates(.005, .25, .012, .25, .012), 345, 2.680, 1.340, 2.680, 12.06)
+    rz = ratios(rafter, 139.326, 121.003, 140.855)
+    axial, bend = 139.326 / 979.711, 140.855 / 215.418
+    assert math.isclose(rz["buckling_z"], axial + (1 + .8 * axial) * bend, abs_tol=2e-6)
+    assert abs(axial + bend - .796) < .0005  # STAAD's printed Kz=1, not our acceptance criterion
+    # Tension plus laterally reduced bending must not be checked against yield alone.
+    assert math.isclose(ratios(col, -10, 0, 196.362)["linear"],
+                        10 / (6880 * .345 / 1.1) + 196.362 / 224.250, abs_tol=1e-6)
     assert math.isclose(result["section"], (89.198 / .004 + 196.362 / .000960533333) * 1.1 / 345e3, abs_tol=1e-8)
     assert ratios(col, -10, 0, 196.362)["buckling_y"] == result["bending"]
     # Both bounds bind: lambdaLT > 1 and lambda_z > 1.

@@ -97,10 +97,14 @@ def run(inp, folder):
     with (dest / "members.csv").open("w", newline="") as stream:
         w = csv.writer(stream)
         w.writerow(["member", "internal", "on_STAAD_forces", "check", "lc", "grid",
-                    "STAAD", "clause", "STAAD_lc", "STAAD_status"])
+                    "STAAD", "clause", "STAAD_lc", "STAAD_status", "MTH1", "MTH2", "LX_m",
+                    "single_LX_diagnostic", "single_LX_check", "single_LX_lc", "single_LX_grid", "absolute_gap"])
         for mid, code in sorted(v["staad_code"].items()):
             w.writerow([mid, r["welded_strength"][mid][0], *v["welded_strength"][mid],
-                        code["ratio"], code["condition"], code["load"], code["status"]])
+                        code["ratio"], code["condition"], code["load"], code["status"],
+                        v["staad_runs"][1][mid]["ratio"], v["staad_runs"][2][mid]["ratio"],
+                        round(r["welded_lx"][mid], 3), *v["single_lx_strength"][mid],
+                        abs(v["welded_strength"][mid][0] - code["ratio"])])
     n, lighter = reductions(inp, out)
     summary = dict(name=inp["name"], kg=r["weight"], trials=out["evals"], uls=len(r["ends"]),
                    passed=o._feasible(out), members=len(v["staad_code"]), failed=v["staad_fail"],
@@ -108,9 +112,13 @@ def run(inp, folder):
                    staad=v["staad_max"], moment_diff=v["force_diff"], warnings=v["pdelta_warnings"],
                    sls=max(row["ratio"] for row in v["rows"] if not row["member"] and row["lc"]),
                    reductions=n, internally_feasible=lighter)
+    summary["sampling_pass"] = check_sampling(dest)
+    summary["passed"] &= summary["sampling_pass"]
+    summary["max_gap"] = max(abs(v["welded_strength"][mid][0] - code["ratio"])
+                             for mid, code in v["staad_code"].items())
     o.save_json(folder / "summary.json", summary)
     print(summary, flush=True)
-    return check_sampling(dest) and summary["passed"]
+    return summary["passed"]
 
 
 if __name__ == "__main__":

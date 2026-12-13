@@ -314,6 +314,8 @@ print(f"truss sizing: seed {d_seed['truss']['ext']} -> {d_fsd['truss']['ext']}, 
 with tempfile.TemporaryDirectory() as td:
     ps = o.export_std(C, dC, td, log=lambda s: None)
     u, sl = ps["ULS"].read_text(), ps["SLS"].read_text()
+    assert ps["MTH1"].read_text() == u.replace("MTH 2 MEMB", "MTH 1 MEMB")
+    assert "CMX 1 MEMB" in u and "CMZ 0.9 MEMB" in u and "CMZ 1 MEMB" in u
     for key in ("PDELTA", "CODE IS800 LSD", "FYLD 345000", "FU 490000", "STP 2", "MTH 2 MEMB", "LZ ", "LY ", "LX ", "TRACK 2",
                 "CHECK CODE ALL", " MZ "):
         assert key in u, key
@@ -392,9 +394,29 @@ assert o._truss_limit([(-100, 1), (.2, 2)], {1}) == 180
 assert o._truss_limit([(-100, 1), (0, 2)], {1}) == 400
 
 # STAAD gate: reuse analysis data only to exercise the parser-coverage and decision paths.
+track = o.parse_code_check("""Member Number:  20005 |
+ Status: PASS  Ratio: 0.859  Critical Load Case: 1001  Location: 0.60 |
+ Critical Condition: Sec. 9.3.2.2 |
+ FX: 37.293E+00 C   FY: -8.465E+00  FZ: 0.000E+00 |
+ MX: 0.000E+00  MY: 0.000E+00  MZ: -145.939E+00 |""")[20005]
+assert track["critical"] == (.60, 37.293, -8.465, -145.939)
+ridge = dict(f1=.500, f3=.46667, L=1.206, sign_ic=-1, reversed=True,
+             plates=dict(tw=.005, bf_in=.15, bf_out=.15, tf_in=.008, tf_out=.008))
+q = o._track_station(ridge, track, 345, 1.206, 1.206, 6.03, False)
+assert abs(q["buckling_y"] - .859) < .001 and abs(q["section"] - .879) < .001
+assert o._track_station(ridge, {}, 345, 1.206, 1.206, 6.03, False) is None
 base = opt["result"]
 force = {(mid, lc): ends[i] for lc, ends in base["ends"].items() for i, mid in enumerate(base["mids"])}
 code = {mid: dict(status="PASS", ratio=.9, slender=False) for mid in base["mids"]}
+mid = base["mids"][0]
+alt = copy.deepcopy(code)
+alt[mid].update(status="FAIL", ratio=.88)
+peak = o._code_envelope(base["model"], {2: code, 1: alt})[mid]
+assert peak["status"] == "FAIL" and peak["failed_methods"] == [1] and peak["ratio"] == .9
+alt[mid].update(status="PASS", ratio=.99)
+assert o._code_envelope(base["model"], {2: code, 1: alt})[mid]["method"] == 1
+with np.testing.assert_raises_regex(RuntimeError, "code checks in MTH 1"):
+    o._code_envelope(base["model"], {2: code, 1: {}})
 uv = {}
 with tempfile.TemporaryDirectory() as td, patch.object(o, "_run", return_value="") as runner, \
         patch.object(o, "parse_forces", return_value=force), patch.object(o, "parse_displacements", return_value=uv), \
@@ -405,7 +427,12 @@ with tempfile.TemporaryDirectory() as td, patch.object(o, "_run", return_value="
     with np.testing.assert_raises_regex(RuntimeError, "displacement"):
         verify()
     uv.update({(n, c["lc"]): (0, 0) for n in base["model"].nodes for c in base["model"].sls})
-    assert verify()["ok"]
+    checked = verify()
+    assert checked["ok"] and set(checked["staad_runs"]) == {1, 2}
+    assert checked["single_lx_strength"].keys() == checked["welded_strength"].keys()
+    with patch.object(o, "parse_forces", side_effect=[force, {}]), \
+            np.testing.assert_raises_regex(RuntimeError, "MTH force mismatch"):
+        verify()
     code[base["mids"][0]]["status"] = "FAIL"
     assert not verify()["ok"]
     code[base["mids"][0]]["status"] = "PASS"

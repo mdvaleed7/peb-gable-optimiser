@@ -384,7 +384,8 @@ def _taper_stations(m, pts, fy):
     return depths
 
 
-def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = None, posts=None, uls=None) -> dict:
+def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = None, posts=None, uls=None,
+                 comparison_lx=None) -> dict:
     """ends(lc) -> {member: (start[6], end[6])} STAAD local, second order; disp(lc) -> {node: (ux, uy)} m.
     Each sub-member is one decision: k (stiffeners at spacing L/k, 0 = none) and the shear method, 8.4.2.2(a)
     simple post-critical or (b) tension field. The cheapest passing choice is taken in the order
@@ -403,6 +404,11 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
     sw, st_on, tf_on = slender_web(inp), stiffeners_on(inp), tension_field_on(inp)
     knee = {ln["name"]: knee_ends(mdl, ln) for ln in mdl.lines} if end_posts_on(inp) else {}
     Ls = restraint_lengths(mdl, int(inp["restraint"]["fly_every"]), *_truss_lengths(inp))
+    # Diagnostic replay only. Do not use this single-LX model to size members.
+    if comparison_lx is not None:
+        for mid, length in comparison_lx.items():
+            lx = round(length, 3)
+            Ls[mid] = (lx, lx, *Ls[mid][2:])
     E = {c["lc"]: ends(c["lc"]) for c in (mdl.uls if uls is None else uls)}
     pts = {m["id"]: [(j, N, V, M, lc) for lc, Ec in E.items() for j, N, V, M in end_forces_to_stations(m, *Ec[m["id"]])]
            for m in mdl.members}
@@ -431,7 +437,7 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
         if len(pts[mid]) <= VEC_MIN * len(caps):   # few combinations (screened search): scalar checks
             for j, N, V, M, lc in pts[mid]:
                 r = ratios(caps[j], N, V, M)
-                ltb = max(r["buckling_y"], r["buckling_z"], r["bending"])
+                ltb = max(r["buckling_y"], r["buckling_z"], r["linear"])
                 if ltb > peak_ltb:
                     peak_ltb, lx = ltb, Ls[mid][0 if M >= 0 else 1]
                 if max(r.values()) > strength[0]:
@@ -452,7 +458,7 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
                 r = ratios_v(caps[jj], Pt[sel, 1], Pt[sel, 2], Pt[sel, 3])
                 names = names or list(r)
                 R = np.stack([r[q] for q in names])
-                ltb = np.maximum(np.maximum(r["buckling_y"], r["buckling_z"]), r["bending"])
+                ltb = np.maximum(np.maximum(r["buckling_y"], r["buckling_z"]), r["linear"])
                 idx = int(np.argmax(ltb))
                 if ltb[idx] > peak_ltb:
                     peak_ltb, lx = ltb[idx], Ls[mid][0 if Pt[sel[idx], 3] >= 0 else 1]
@@ -1643,9 +1649,15 @@ def parse_code_check(text: str) -> dict:
     for block in text.split("Member Number:")[1:]:
         m = pat.match(block)
         if m:
-            out[int(m.group(1))] = dict(status=m.group(2), ratio=float(m.group(3)), load=int(m.group(4)),
-                                        condition=m.group(5).strip(),
-                                        slender=bool(re.search(r"Section Class:\s*Slender", block)))
+            row = dict(status=m.group(2), ratio=float(m.group(3)), load=int(m.group(4)),
+                       condition=m.group(5).strip(), slender=bool(re.search(r"Section Class:\s*Slender", block)))
+            # TRACK 2 reports the critical station in metres from the STAAD start,
+            # which can be the high-grid end. Not all code checks print a force vector.
+            numbers = [re.search(rf"\b{key}:\s*([-+]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)", block)
+                       for key in ("Location", "FX", "FY", "MZ")]
+            if all(numbers):
+                row["critical"] = tuple(float(item.group(1)) for item in numbers)
+            out[int(m.group(1))] = row
     return out
 
 
@@ -1719,8 +1731,15 @@ def export_std(inp: dict, design: dict, folder, r0: dict | None = None, prints: 
         mdl.write_std(str(p), kind)
         body = p.read_text().rstrip().splitlines()[:-1]                     # drop FINISH
         if kind == "ULS":
-            body += (_cmd("LOAD LIST", [c["lc"] for c in mdl.uls]) + (["PRINT MEMBER FORCES ALL"] if prints else [])
-                     + _design_block(mdl, inp, r0))
+            body += _cmd("LOAD LIST", [c["lc"] for c in mdl.uls])
+            if prints:
+                body.append("PRINT MEMBER FORCES ALL")
+            if r0.get("welded_strength"):
+                # Identical analysis, second code check: see P12 in VALIDATION.md.
+                paths["MTH1"] = folder / f"{name}_ULS_MTH1.std"
+                alt = body + _design_block(mdl, inp, r0, method=1)
+                paths["MTH1"].write_text("\n".join(alt + ["FINISH"]) + "\n")
+            body += _design_block(mdl, inp, r0)
         elif kind == "SLS":
             body += _sls_block(mdl, inp, prints)
         p.write_text("\n".join(body + ["FINISH"]) + "\n")
@@ -1736,7 +1755,7 @@ def _code_members(mdl):
     return [m["id"] for m in mdl.members if not (m.get("sec") and m["sec"]["shape"] == "DA")]
 
 
-def _design_block(mdl: FrameModel, inp: dict, r: dict) -> list:
+def _design_block(mdl: FrameModel, inp: dict, r: dict, method=2) -> list:
     """STAAD IS800 LSD code check with the optimiser's restraint lengths. STAAD takes ONE LTB length (LX)
     per member, so LX follows the governing bending/buckling check for welded I members:
     inner flange -> fly-brace spacing, outer flange -> purlin/girt spacing.
@@ -1755,7 +1774,12 @@ def _design_block(mdl: FrameModel, inp: dict, r: dict) -> list:
          f"FU {inp.get('fu', 490.0) * 1000:g} ALL", "STP 2 ALL"]
     welded = sorted(m["id"] for m in mdl.members if not m.get("sec"))
     if welded:
-        L += _cmd("MTH 2 MEMB", welded)   # 8.2.1.1(a) even below the high shear threshold
+        L += _cmd(f"MTH {method} MEMB", welded)
+        L += _cmd("CMX 1 MEMB", welded)
+        for kind, value in ((True, "0.9"), (False, "1")):
+            members = [mid for mid in welded if (mdl.lines[mdl.mem_index[mid]["line"]]["type"] == "col") == kind]
+            if members:
+                L += _cmd(f"CMZ {value} MEMB", members)
     if inp["limits"]["dc_target"] != 1.0:
         L.append(f"RATIO {inp['limits']['dc_target']:g} ALL")
     tubes = sorted(m["id"] for m in mdl.members if m.get("sec") and m["sec"]["shape"] != "DA")
@@ -1779,6 +1803,40 @@ def _design_block(mdl: FrameModel, inp: dict, r: dict) -> list:
             L += [f"TSP {val:g} MEMB {x}" for x in _ranges(mids)]
     chk = _code_members(mdl)
     return L + ["TRACK 2 ALL"] + (["CHECK CODE ALL"] if len(chk) == len(mdl.members) else _cmd("CHECK CODE MEMB", chk))
+
+
+def _code_envelope(mdl, runs):
+    """Preserve the larger ratio and any failure, even from different runs."""
+    expected = _code_members(mdl)
+    for method, checks in runs.items():
+        missing = set(expected) - checks.keys()
+        if missing:
+            raise RuntimeError(f"Missing STAAD code checks in MTH {method}: {len(missing)}, e.g. {min(missing)}")
+    envelope = {}
+    for mid in expected:
+        rows = [dict(checks[mid], method=method) for method, checks in runs.items()]
+        peak = max(rows, key=lambda v: v["ratio"] if math.isfinite(v["ratio"]) else math.inf)
+        failed = [v["method"] for v in rows if v["status"] != "PASS" or not math.isfinite(v["ratio"])]
+        envelope[mid] = dict(peak, status="FAIL" if failed else "PASS", failed_methods=failed,
+                             slender=any(v["slender"] for v in rows))
+    return envelope
+
+
+def _track_station(m, row, fy, lx, ly, lz, sway):
+    """Diagnostic on printed TRACK 2 actions for unstiffened symmetric I sections.
+    Match exported dimensions and lengths. Keep this out of acceptance decisions.
+    """
+    p = Plates(**m["plates"])
+    if "critical" not in row or p.bf_in != p.bf_out or p.tf_in != p.tf_out:
+        return None
+    x, n, v, mz = row["critical"]
+    if not 0 <= x <= m["L"] + .005 or not all(math.isfinite(a) for a in row["critical"]):
+        return None
+    t = min(x / m["L"], 1.)
+    depth = (1 - t) * round(m["f1"], 4) + t * round(m["f3"], 4)
+    lx = round(lx, 3)
+    c = capacities(depth, p, fy, lx, lx, round(ly, 3), round(lz, 3), sway=sway)
+    return ratios(c, n, v, -m["sign_ic"] * mz)
 
 
 def staad_verify(inp: dict, design: dict, folder: Path, log=print) -> dict:
@@ -1805,10 +1863,18 @@ def staad_verify(inp: dict, design: dict, folder: Path, log=print) -> dict:
             uv = U.get((nd, c["lc"]))
             if uv is None or len(uv) != 2 or not np.isfinite(uv).all():
                 raise RuntimeError(f"Missing or invalid displacement: joint {nd}, LC {c['lc']}")
-    code = parse_code_check(uls)
-    missing = set(_code_members(mdl)) - code.keys()
-    if missing:
-        raise RuntimeError(f"Missing STAAD code checks for {len(missing)} members, e.g. {min(missing)}")
+    runs = {2: parse_code_check(uls)}
+    if "MTH1" in paths:
+        log(f"STAAD: cross-checking {paths['MTH1'].name} ...")
+        alt = _run(paths["MTH1"])
+        runs[1] = parse_code_check(alt)
+        alt_forces = parse_forces(alt)
+        for mid in r0["mids"]:
+            for lc in uls_lcs:
+                if not np.array_equal(F[mid, lc], alt_forces.get((mid, lc))):
+                    raise RuntimeError(f"STAAD MTH force mismatch: member {mid}, LC {lc}")
+        uls += "\n" + alt
+    code = _code_envelope(mdl, runs)
 
     def ends(lc):
         return {m["id"]: (F[m["id"], lc][0], F[m["id"], lc][1]) for m in mdl.members}
@@ -1818,6 +1884,19 @@ def staad_verify(inp: dict, design: dict, folder: Path, log=print) -> dict:
     layout = r0["stiffeners"]["layout"]
     res = check_design(mdl, inp, ends, disp, stiff=layout,          # same stiffeners + end posts, STAAD forces
                        posts=r0["stiffeners"].get("end_posts", []))
+    if r0.get("welded_lx"):
+        matched = check_design(mdl, inp, ends, disp, stiff=layout, posts=r0["stiffeners"].get("end_posts", []),
+                               comparison_lx=r0["welded_lx"])
+        res["single_lx_strength"] = matched["welded_strength"]
+        lengths = restraint_lengths(mdl, int(inp["restraint"]["fly_every"]), *_truss_lengths(inp))
+        res["track_station"] = {}
+        for mid, lx in r0["welded_lx"].items():
+            if not layout.get(mid):
+                m = mdl.mem_index[mid]
+                station = _track_station(m, code[mid], inp["fy"], lx, *lengths[mid][2:],
+                                         sway=mdl.lines[m["line"]]["type"] == "col")
+                if station:
+                    res["track_station"][mid] = station
     # STAAD's IS800 check is not a valid 2nd opinion where it (a) designs slender sections on gross properties
     # or (b) the panel relies on tension field 8.4.2.2(b). Stiffened (a) panels are judged: TST 1 + TSP c give
     # STAAD's shear capacity with the stiffeners (147.0 vs our 148.1 kN on the demo, 79.6 kN unstiffened).
@@ -1831,7 +1910,7 @@ def staad_verify(inp: dict, design: dict, folder: Path, log=print) -> dict:
             for e in (0, 1):
                 diff.setdefault(lc, []).append((abs(r0["ends"][lc][i, e, 5] - F[mid, lc][e][5]), abs(F[mid, lc][e][5])))
     force_diff = max(max(a for a, _ in v) / max(max(b for _, b in v), 1e-9) for v in diff.values())
-    res.update(staad_code=code, staad_slender=[m for m, v in code.items() if v["slender"]], staad_stiffened=stiffened,
+    res.update(staad_code=code, staad_runs=runs, staad_slender=[m for m, v in code.items() if v["slender"]], staad_stiffened=stiffened,
                staad_fail=[m for m, v in judged.items() if v["status"] != "PASS" or v["slender"]
                            or not math.isfinite(v["ratio"]) or v["ratio"] > inp["limits"]["dc_target"]],
                staad_max=max((v["ratio"] for v in judged.values()), default=float("nan")), files=paths, model=mdl,
@@ -2058,11 +2137,22 @@ def report(inp: dict, out: dict) -> str:
         if v.get("welded_strength"):
             L.append("  Welded I envelope comparison (different checks or load cases may govern):")
             L.append("  LX in metres: one length in STAAD; internal checks switch flanges on moment reversal.")
-            L.append("  Member   LX      Internal on STAAD forces              STAAD CHECK CODE")
+            L.append("  Single LX = diagnostic only. Both MTH settings must pass for judged members.")
+            L.append("  Member   LX      Internal on STAAD forces       Single LX    MTH1   MTH2   Governing STAAD")
             for mid, (ratio, check, lc, _) in sorted(v["welded_strength"].items()):
                 code = v["staad_code"][mid]
-                L.append(f"  {mid:6}   {r['welded_lx'][mid]:5.3f}   {ratio:.4f} {check:<13} LC {lc:<6}      "
+                single = v["single_lx_strength"][mid][0]
+                one, two = (v["staad_runs"][k][mid]["ratio"] for k in (1, 2))
+                L.append(f"  {mid:6}   {r['welded_lx'][mid]:5.3f}   {ratio:.4f} {check:<13} LC {lc:<6}   "
+                         f"{single:.4f}      {one:.3f}  {two:.3f}  "
                          f"{code['ratio']:.3f} {code['condition']} LC {code['load']} {code['status']}")
+            if v.get("track_station"):
+                L.append("  At governing STAAD station (rounded TRACK 2 forces and single LX; diagnostic only):")
+                L.append("  Member  MTH   x(m)    Local   Linear   9.3.2.2(i)   (ii)   STAAD")
+                for mid, q in sorted(v["track_station"].items()):
+                    code = v["staad_code"][mid]
+                    L.append(f"  {mid:6}   {code['method']}   {code['critical'][0]:5.2f}   {q['section']:.4f}   "
+                             f"{q['linear']:.4f}     {q['buckling_y']:.4f}   {q['buckling_z']:.4f}   {code['ratio']:.3f}")
         if slender_web(inp):
             L.append(f"  slender-web members (STAAD uses gross properties; our 8.2.1.1(a) check governs): "
                      f"{v['staad_slender'] or 'none'}")

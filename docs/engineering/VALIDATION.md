@@ -143,6 +143,54 @@ Largest absolute member envelope differences in span order: 0.218, 0.151, 0.137,
   STAAD peak is a column. STAAD prints CMZ 0.9, whereas rafters use 1 internally.
   Do not assume sway reduction on every member. The results are close to limits.
 
+## Individual member comparison
+
+2026-12-13, STAAD.Pro 2026 TRACK 2, IS 800:2007 + Amendment 1, same four illustrative
+portals as above. This rerun supersedes their code ratios, not their load assumptions.
+See [basis and diagnostic trials](ENGINEERING_DECISIONS.md#member-gap-audit--2026-12-13--qualified-review-required).
+The primary ULS file uses MTH 2. The second uses MTH 1. No other difference between
+the two files. Export CMX 1, CMZ 0.9 for columns and 1 for rafters. Compare identical
+printed end forces, require both external checks plus internal ULS and SLS. For each
+member, STAAD below means the higher ratio, not the closer one.
+
+| Span m | kg | Internal on STAAD forces | STAAD | Max member gap | Max gap at single LX | Both settings pass |
+|---|---:|---:|---:|---:|---:|---:|
+| 12 | 1081.506 | 0.994045 | 0.995 | 0.01981 | 0.01981 | 18/18 |
+| 15 | 1125.501 | 0.986416 | 0.986 | 0.15119 | 0.00143 | 20/20 |
+| 18 | 1467.160 | 0.994650 | 0.995 | 0.05894 | 0.01754 | 22/22 |
+| 24 | 2843.809 | 0.998292 | 0.985 | 0.07450 | 0.07450 | 26/26 |
+
+The frame columns are maxima of welded I strength, not necessarily on the same
+member. Gap = largest absolute difference of per-member envelopes. The single LX
+column substitutes the exported length for both moment signs for diagnosis only.
+It does not change the selected design. Ratios are dimensionless, N in kN, M in kNm.
+
+- P12, 20005/20101. Original 0.87881 vs 0.661: STAAD MTH 2 used gross Ze in
+  8.2.1.2 despite the smaller flange intermediate Ze. MTH 1 instead returned
+  0.859. No gross credit in the internal design. At 20005, LC 1001, x = 0.603 m
+  from the deep end, N = 37.293, M = 145.939. At D = 483.35 mm the two rectangles
+  give Ze = 561032 mm3, Md = 175.960. Equation 9.3.2.2(i) = 0.85830 vs 0.859;
+  local flange stress = 37.293/(2400 x 0.345/1.1) + 145.939/175.960 = 0.87893.
+  The remaining difference is retained. No assertion of a universal STAAD defect.
+- P15 20003: 0.81781 vs 0.969. The governing internal combination is gravity;
+  under uplift LC 1006 the outer flange has 1.256 m restraint rather than the
+  exported 2.512 m. Replaying that LX gives 0.96832. Likewise P18 10001 goes
+  from 0.51906 to 0.57791 vs 0.578, LC 1015. Confirm actual braces and girts.
+- P24 20004, LC 1002: Pdz = 979.711, Mdz = 215.418 match independently.
+  nz = 139.326/979.711, mr = 140.855/215.418. TRACK 2 Kz = 1 gives nz+mr =
+  0.79608. At lambda_z = 1.2924, 9.3.2.2(ii) with Cmz = 1 gives Kz = 1+0.8nz =
+  1.11377 and UR = 0.87047. Retain this higher result; review second-order
+  assumptions with a qualified engineer before any change. Mirrored 20106 agrees.
+
+All five automated suites passed. All 86 members passed both settings, end
+forces agreed between settings, no divergence warnings, 120-interval sweeps
+passed on both sets of actions. Byte-for-byte replay of all selected analysis
+inputs reproduced the checks and added the critical station breakdown using
+rounded TRACK 2 forces and locations. All four selected masses were unchanged.
+57 distinct lighter one-step reductions tested; only the P12 trim passed internally
+and it failed four STAAD checks (peak 1.007). P18 first trial again failed the
+internal recheck. No unrestricted global minimum or project approval implied.
+
 ## Limits
 
 No global optimality or comprehensive code compliance claim. Verify interior extrema between
