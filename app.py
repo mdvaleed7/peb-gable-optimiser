@@ -74,7 +74,7 @@ FIELDS = {
               ("crane.gantry_depth", "Gantry depth, seat to rail top (m)", "f"),
               ("crane.capacity_kN", "Capacity SWL (kN)", "f"), ("crane.bridge_kN", "Crane bridge weight (kN)", "f"),
               ("crane.crab_kN", "Crab / trolley weight (kN)", "f"), ("crane.a_min", "Min hook approach (m)", "f"),
-              ("crane.wheel_base", "End-carriage wheel base (m)", "f"),
+              ("crane.wheel_base", "Equal wheel pitch (m)", "f"),
               ("crane.wheels_per_rail", "Wheels per rail", "i"),
               ("crane.gantry_kNm", "Gantry girder + rail self-weight (kN/m)", "f"),
               ("crane.impact", "Vertical impact, IS 875-2 6.3(a) (0.25 / 0.10)", "f"),
@@ -219,6 +219,8 @@ class App(tk.Tk):
         inp = copy.deepcopy(self.inp)
         for path, (v, kind) in self.vars.items():
             s = v.get()
+            if kind == "i" and not float(s).is_integer():
+                raise ValueError(f"{path} must be a whole number")
             val = (float(s) if kind == "f" else int(float(s)) if kind == "i" else floats(s) if kind == "l"
                    else bool(s) if kind == "b" else s.strip())
             put(inp, path, val)

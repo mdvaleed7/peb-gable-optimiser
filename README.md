@@ -1,5 +1,10 @@
 # PEB multi-span 2D frame → STAAD.Pro (.std) + OpenSTAAD runner
 
+**Preliminary sizing only.** Internal station checks and STAAD's tapered-member checks can disagree
+even when the moments agree. A 15 m trial passed internally but failed 10 STAAD checks.
+See [validation evidence and limits](docs/engineering/VALIDATION.md). Historical demo weights,
+timings and comparisons below are not guarantees for this revision.
+
 ## Files
 | File | Role |
 |---|---|
@@ -23,7 +28,9 @@ Windows x64; for another OS build it there from the source zip.
 - **Check seed** - one analysis of the seed sections, D/C-coloured frame + report.
 - **Optimise** - fast engine only (about 5-10 min on 11 cores for the 2-span demo).
 - **Optimise + STAAD verify** - then runs `<name>_ULS_PDELTA.std` (+ IS800 LSD CHECK CODE) and `<name>_SLS.std`
-  headless in SProStaad, re-checks with STAAD's forces, tightens the target and repeats if they fail.
+  headless in SProStaad. Verification requires complete forces, check-node displacements and requested
+  code checks. A numerical strength overrun can tighten the search target and trigger a fresh run;
+  divergence, missing results or an unresolved governing failure cannot count as verified.
 - **Export .std** - ULS/SLS/BUCKLING files + station_map.json + design JSON + report for the current design.
   The ULS file carries the full design block (`export_std`): `PARAMETER / CODE IS800 LSD / FYLD / FU / STP 2`
   (welded), `LZ / LY / LX` per member from the optimiser's restraint layout, `TST 1` + `TSP c` (web stiffeners),
@@ -106,8 +113,8 @@ tapered demo 0.54 % either way (STAAD's tapered stiffness evidently omits shear 
 `options.screen_combos` (default on, used when there are more than 40): the search analyses each trial design
 for the governing combinations only (those that govern any station in a full check, plus the gravity-only
 ones); every design it accepts is checked with all combinations, and newly governing ones join the screen.
-Same result as before on the crane demo PEB (4870.6 kg), 225 full + 5386 screened analyses instead of 5387 full,
-3x faster; the three crane schemes take about 9 min each on 2 cores. `limits.time_limit_min` (default 60 per
+The search keeps the best fully evaluated feasible candidate across both knot passes. A screened
+estimate cannot replace it. `limits.time_limit_min` (default 60 per
 scheme, 0 = none) stops the search and keeps the best feasible design found. Each worker process uses one BLAS
 thread (OpenBLAS, Intel MKL as in Anaconda, OpenMP, Accelerate - all forced to 1): a multithreaded BLAS in every
 worker oversubscribes the CPU, measured 100x slower (4 workers x 4 threads) - the likely cause of day-long runs.
@@ -116,15 +123,16 @@ worker oversubscribes the CPU, measured 100x slower (4 workers x 4 threads) - th
 (`banded.py`: reverse Cuthill-McKee order, LAPACK banded Cholesky) - once for all primary load cases and once per
 P-Delta iteration - instead of dense; the IS 800 station checks of many combinations run vectorised (`ratios_v`,
 `tube_ratios_v`, `angle_ratios_v`, equal to the scalar checks to 1e-12, tested in `is800.py`); lambda_cr (reported,
-not a design check) is computed for the final design only. Every ratio and lambda_cr unchanged (1.3e-10); one
-full check 0.75-1.5 s -> 0.3-0.5 s; PEB scheme 478 s -> 211 s, SHS truss 559 s -> 245 s, angle truss 506 s ->
-224 s, same designs. `options.truss_sizing` (off by default): the search sizes the truss sections fully stressed
+not a design check) is computed for the final design only. Primary loads and fixed-end forces are assembled
+directly. The search caches scalar scores, not full station reports.
+`options.truss_sizing` (off by default): the search sizes the truss sections fully stressed
 (`size_truss`, every station and combination, Table 3, joint width rule) at the start and whenever trimming
 stalls; measured: angle truss 224 s -> 179 s but 4568.2 -> 4580.6 kg, SHS truss no gain - kept as an option.
 
 **Optimisation problem** (full statement in the optimiser.py docstring):
 min f(x) = steel weight + stiffener mass + penalty x n_stiffeners, over catalogue indices x
-s.t. IS 800 D/C <= eta at every station and combination; SLS ratios <= 1; stiffener F/Fqd <= 1;
+s.t. station and point-load D/C <= eta (0 < eta <= 1); SLS, KL/r, tube joint geometry, taper and stiffener
+ratios <= 1. This is a discrete heuristic, not proof of minimal mass or lowest installed price.
 h_joint: where two roof pieces meet (ridge, valley) the depth and the end-segment plates are equal -> the
 rafters mirror each other at the apex splice while each keeps its own taper (the interior haunch can be
 deeper than the eave haunch); h_bf (option, default on): one flange width per member. Equalities are
@@ -143,7 +151,8 @@ the cheapest fix for the ridge moment was a deep apex point (650 -> 900 -> 675 m
 
 **Crane on brackets** (Crane tab, `crane.spans` = 1-based spans with a crane): IS 875-2 6.3 / 6.4. Wheel loads
 Pmax / Pmin = bridge/(2n) + (crab + SWL)(Lc - a_min or a_min)/(Lc n), Lc = span - 2e; per bracket x gantry
-reaction influence il = sum(1 - i w / bay) (wheels at the column and one wheel base away); impact on Pmax
+reaction influence il = sum(max(0, 1 - abs(i - floor(n/2)) w / bay)), i = 0..n-1. Equal wheel pitch w,
+simply supported adjacent bays, one middle wheel over the interior support; impact on Pmax
 only (6.3(a)); surge = surge x (crab + SWL)/n x il at rail level, one side of the frame at a time, either
 direction (6.3(c)) -> FX + MZ = -FX x gantry depth at the column bracket node. Cases 501+10k: max-left,
 max-right, surge left rail, surge right rail. 8 arrangements per crane; with 2+ cranes also every pair in

@@ -250,11 +250,11 @@ def ratios(c: dict, N: float, V: float, M: float) -> dict:
     # so here only the flange class is a constraint
     slender = max(0.0 if c["slender_web"] else web, flange / (13.6 * eps))
     plastic = c["d"] / c["tw"] <= web2 and flange <= 9.4 * eps  # class 1/2 -> Zp, class 3 -> Ze
-    Md = (c["Zp"] if plastic else c["Ze"]) * f / GM0
+    Md = (min(c["Zp"], 1.2 * c["Ze"]) if plastic else c["Ze"]) * f / GM0
     V, Ma, Vd = abs(V), abs(M), shear_capacity(c, N, M)
-    if V > 0.6 * Vd:                                        # 9.2.2 high shear
-        beta = (2 * V / Vd - 1) ** 2
-        Md = min(Md - beta * max(Md - c["Mfd"], 0.0), 1.2 * c["Ze"] * f / GM0)
+    if plastic and V > 0.6 * Vd:                            # 9.2.2(a); (b) keeps Ze for semi-compact
+        beta = (2 * min(V / Vd, 1.0) - 1) ** 2
+        Md -= beta * max(Md - c["Mfd"], 0.0)
     Mltb = min(c["ltb"]["plastic" if plastic else "elastic"]["inner" if M >= 0 else "outer"], Md)
     P = max(N, 0.0)
     nz = P / c["Pdz"]
@@ -282,9 +282,9 @@ def ratios_v(c: dict, N, V, M) -> dict:
     Va, Ma = np.abs(V), np.abs(M)
     slender = np.maximum(0.0 if c["slender_web"] else web, flange / (13.6 * eps))
     plastic = (c["d"] / c["tw"] <= web2) & (flange <= 9.4 * eps)
-    Md = np.where(plastic, c["Zp"], c["Ze"]) * f / GM0
-    beta = (2 * Va / Vd - 1) ** 2
-    Md = np.where(Va > 0.6 * Vd, np.minimum(Md - beta * np.maximum(Md - c["Mfd"], 0.0), 1.2 * c["Ze"] * f / GM0), Md)
+    Md = np.where(plastic, min(c["Zp"], 1.2 * c["Ze"]), c["Ze"]) * f / GM0
+    beta = (2 * np.minimum(Va / Vd, 1.0) - 1) ** 2
+    Md = np.where(plastic & (Va > 0.6 * Vd), Md - beta * np.maximum(Md - c["Mfd"], 0.0), Md)
     lt = c["ltb"]
     Mltb = np.minimum(np.where(plastic, np.where(pos, lt["plastic"]["inner"], lt["plastic"]["outer"]),
                                np.where(pos, lt["elastic"]["inner"], lt["elastic"]["outer"])), Md)
@@ -332,6 +332,21 @@ def tube_capacities(s: dict, fy: float, fu: float, L_z: float, L_y: float) -> di
                 Zp=s["Zpz"], Ze=s["Zez"], b_t=(s["B"] - 2 * s["t"]) / s["t"], d_t=(s["H"] - 2 * s["t"]) / s["t"])
 
 
+def _moment_ratio(M, V, Vd, Md, reduce):
+    # Conservative Mfd = 0 for tubes and angles. At exhaustion, any bending fails.
+    if reduce and V > 0.6 * Vd:
+        if V >= Vd:
+            return 99.0 if M else 0.0
+        Md *= 1 - (2 * V / Vd - 1) ** 2
+    return M / Md
+
+
+def _moment_ratio_v(M, V, Vd, Md, reduce):
+    beta = (2 * np.minimum(V / Vd, 1.0) - 1) ** 2
+    capacity = np.where(reduce & (V > 0.6 * Vd), Md * (1 - beta), Md)
+    return np.divide(M, capacity, out=np.where(M > 0, 99.0, 0.0), where=capacity > 0)
+
+
 def tube_ratios(c: dict, N: float, V: float, M: float) -> dict:
     """Tube demand/capacity at one station: Table 2 class (flange b/t 42 eps, web 126 eps / (1 + 2 r2) >= 42 eps;
     class 1/2 -> Zp: flange 33.5 eps, web 105 eps / (1 + 1.5 r2)), 9.2.2 high shear, 9.3.1 / 9.3.2.2 interaction
@@ -340,14 +355,13 @@ def tube_ratios(c: dict, N: float, V: float, M: float) -> dict:
     r2 = max(N, 0.0) / c["Nd"]
     web3, web2 = max(126 * eps / (1 + 2 * r2), 42 * eps), max(105 * eps / (1 + 1.5 * r2), 42 * eps)
     plastic = c["b_t"] <= 33.5 * eps and c["d_t"] <= web2
-    Md = (c["Zp"] if plastic else c["Ze"]) * f / GM0
+    Md = (min(c["Zp"], 1.2 * c["Ze"]) if plastic else c["Ze"]) * f / GM0
     V, Ma, P = abs(V), abs(M), max(N, 0.0)
-    if V > 0.6 * c["Vd"]:                                  # ponytail: 9.2.2 with Mfd = 0 (conservative for tubes)
-        Md *= 1 - (2 * V / c["Vd"] - 1) ** 2
+    mr = _moment_ratio(Ma, V, c["Vd"], Md, plastic)
     nz = P / c["Pdz"]
     Kz = min(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
     return dict(cls=max(c["b_t"] / (42 * eps), c["d_t"] / web3), shear=V / c["Vd"], tension=max(-N, 0.0) / c["Td"],
-                section=abs(N) / c["Nd"] + Ma / Md, buckling_y=P / c["Pdy"] + Ma / Md, buckling_z=nz + Kz * Ma / Md)
+                section=abs(N) / c["Nd"] + mr, buckling_y=P / c["Pdy"] + mr, buckling_z=nz + Kz * mr)
 
 
 def tube_ratios_v(c: dict, N, V, M) -> dict:
@@ -359,13 +373,13 @@ def tube_ratios_v(c: dict, N, V, M) -> dict:
     web3 = np.maximum(126 * eps / (1 + 2 * r2), 42 * eps)
     web2 = np.maximum(105 * eps / (1 + 1.5 * r2), 42 * eps)
     plastic = (c["b_t"] <= 33.5 * eps) & (c["d_t"] <= web2)
-    Md = np.where(plastic, c["Zp"], c["Ze"]) * f / GM0
-    Md = np.where(V > 0.6 * c["Vd"], Md * (1 - (2 * V / c["Vd"] - 1) ** 2), Md)
+    Md = np.where(plastic, min(c["Zp"], 1.2 * c["Ze"]), c["Ze"]) * f / GM0
+    mr = _moment_ratio_v(M, V, c["Vd"], Md, plastic)
     nz = P / c["Pdz"]
     Kz = np.minimum(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
     return dict(cls=np.maximum(c["b_t"] / (42 * eps), c["d_t"] / web3), shear=V / c["Vd"],
-                tension=np.maximum(-N, 0.0) / c["Td"], section=np.abs(N) / c["Nd"] + M / Md,
-                buckling_y=P / c["Pdy"] + M / Md, buckling_z=nz + Kz * M / Md)
+                tension=np.maximum(-N, 0.0) / c["Td"], section=np.abs(N) / c["Nd"] + mr,
+                buckling_y=P / c["Pdy"] + mr, buckling_z=nz + Kz * mr)
 
 
 CURVE_ANGLE = "c"                                               # Table 10: angle / channel / T -> c
@@ -406,13 +420,12 @@ def angle_ratios(c: dict, N: float, V: float, M: float) -> dict:
     (b + d)/t <= 25 eps; bending only: 15.7 eps), 9.3.1 / 9.3.2.2 with Mdz = Ze fy / gm0, 6.2 / 6.3 tension."""
     eps, P, Ma, V = c["eps"], max(N, 0.0), abs(M), abs(V)
     Md = c["Ze"] * c["f"] / GM0
-    if V > 0.6 * c["Vd"]:                                  # ponytail: 9.2.2 with Mfd = 0
-        Md *= 1 - (2 * V / c["Vd"] - 1) ** 2
+    mr = _moment_ratio(Ma, V, c["Vd"], Md, True)
     nz = P / c["Pdz"]
     Kz = min(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
     cls = max(c["b_t"] / (15.7 * eps), 2 * c["b_t"] / (25 * eps) if P > 0 else 0.0)
-    return dict(cls=cls, shear=V / c["Vd"], tension=max(-N, 0.0) / c["Td"], section=abs(N) / c["Nd"] + Ma / Md,
-                buckling_y=P / c["Pdy"] + Ma / Md, buckling_z=nz + Kz * Ma / Md)
+    return dict(cls=cls, shear=V / c["Vd"], tension=max(-N, 0.0) / c["Td"], section=abs(N) / c["Nd"] + mr,
+                buckling_y=P / c["Pdy"] + mr, buckling_z=nz + Kz * mr)
 
 
 def angle_ratios_v(c: dict, N, V, M) -> dict:
@@ -421,12 +434,12 @@ def angle_ratios_v(c: dict, N, V, M) -> dict:
     N, V, M = np.asarray(N, float), np.abs(np.asarray(V, float)), np.abs(np.asarray(M, float))
     P = np.maximum(N, 0.0)
     Md = c["Ze"] * c["f"] / GM0
-    Md = np.where(V > 0.6 * c["Vd"], Md * (1 - (2 * V / c["Vd"] - 1) ** 2), Md)
+    mr = _moment_ratio_v(M, V, c["Vd"], Md, True)
     nz = P / c["Pdz"]
     Kz = np.minimum(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
     cls = np.maximum(c["b_t"] / (15.7 * eps), np.where(P > 0, 2 * c["b_t"] / (25 * eps), 0.0))
-    return dict(cls=cls, shear=V / c["Vd"], tension=np.maximum(-N, 0.0) / c["Td"], section=np.abs(N) / c["Nd"] + M / Md,
-                buckling_y=P / c["Pdy"] + M / Md, buckling_z=nz + Kz * M / Md)
+    return dict(cls=cls, shear=V / c["Vd"], tension=np.maximum(-N, 0.0) / c["Td"], section=np.abs(N) / c["Nd"] + mr,
+                buckling_y=P / c["Pdy"] + mr, buckling_z=nz + Kz * mr)
 
 
 def _flanges_only(c: dict, N: float, V: float, M: float, flange: float) -> dict:
@@ -546,6 +559,14 @@ if __name__ == "__main__":
     assert abs(cda["Pdz"] - chi(lam, 0.49) * da["A"] * 250e3 / 1.1) < 1e-9                  # curve c
     ra = angle_ratios(cda, 10.0, 0, 0)
     assert abs(ra["cls"] - 2 * 65 / 8 / 25) < 1e-9 and ra["cls"] < 1                          # (b+d)/t = 16.25 < 25
+    for cv, scalar, vector in ((ct, tube_ratios, tube_ratios_v), (cda, angle_ratios, angle_ratios_v)):
+        vd = cv["Vd"]
+        with np.errstate(all="raise"):
+            rv = vector(cv, [0]*3, [vd, vd, -2*vd], [0, 1, -1])
+        assert list(rv["section"]) == [0, 99, 99] and rv["shear"][2] == 2
+        assert scalar(cv, 0, vd, 0)["section"] == 0 and scalar(cv, 0, vd, 1)["section"] > 1
+    semi = dict(ct, b_t=36 * ct["eps"])
+    assert math.isclose(tube_ratios(semi, 0, 0.9 * ct["Vd"], ct["Ze"] * ct["f"] / GM0)["section"], 1)
     # vectorised checks (used for many combinations at once) = the scalar ones, every branch
     rng = np.random.default_rng(7)
     Nv, Vv, Mv = rng.uniform(-400, 400, 300), rng.uniform(-300, 300, 300), rng.uniform(-500, 500, 300)

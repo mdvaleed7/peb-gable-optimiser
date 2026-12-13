@@ -1,11 +1,18 @@
 """python test_optimiser.py  - fast-engine checks (no STAAD needed)."""
 import copy
 import math
+from itertools import product
+from unittest.mock import patch
 
 import numpy as np
 
 import optimiser as o
-from peb_frame_model import FrameModel, LinearFrame2D
+from peb_frame_model import Crane, FrameModel, LinearFrame2D, crane_reactions, design_wind_pressure
+
+# Wind pressure floor (kPa); interior bracket, wheels at -2, 0, 2, 4 m on two 6 m bays.
+np.testing.assert_allclose(design_wind_pressure(44, 1, 1, 1, 1, .9, .8, .9), (.81312, 1.1616, 44))
+four = Crane(0, 5, .5, 100, 40, 10, 1, 2, wheels_per_rail=4)
+assert math.isclose(crane_reactions(four, 16, 6)["il"], 8 / 3)
 
 I = copy.deepcopy(o.DEFAULT_INPUT)
 seed = {t: I["templates"][t] for t in o.active_templates(I)}
@@ -23,6 +30,15 @@ u01 = mdl.uls[0]
 lin = fe.solve(dict(u01["pairs"]))
 lam = r["lam_cr"][u01["lc"]]
 assert 1.5 < lam < 3.5, lam
+# Dense assembly and eigenvalue solve, independent of sparse index maps and Lanczos.
+G = np.zeros_like(fe.K)
+for e, ends in zip(fe.el, r["ends"][u01["lc"]]):
+    compression = (ends[0, 0] - ends[1, 0]) / 2
+    G[np.ix_(e["idx"], e["idx"])] += compression * (e["T"].T @ o._g_local(e) @ e["T"])
+ii = np.ix_(fe.free, fe.free)
+assert math.isclose(lam, 1 / o.eigh(G[ii], fe.K[ii], eigvals_only=True)[-1], rel_tol=1e-8)
+with patch.object(o, "PDELTA_MAX_ITER", 1):
+    assert "did not converge" in o.evaluate(I, seed)["error"]
 knee = next(m for m in mdl.members if m["line_name"] == "R0" and m["j"] == 0)["id"]
 m1 = abs(lin["ends"][knee][0][5])
 m2 = abs(r["ends"][u01["lc"]][r["mids"].index(knee), 0, 5])
@@ -46,7 +62,42 @@ assert res["weight"] < start["weight"], (res["weight"], start["weight"])
 assert all(math.isfinite(x["ratio"]) for x in res["rows"])
 print(f"single span: {start['weight']:.0f} -> {res['weight']:.0f} kg, max D/C {res['max_ratio']:.3f}, "
       f"{out['evals']} analyses")
-# 4. slender-web option (IS 800 8.2.1.1(a)) can only widen the feasible set -> never heavier
+
+# A second knot pass must not displace a cheaper feasible incumbent.
+first = dict(out)
+second = dict(out, result=dict(res, ok=False, viol=0.1, cost=0))
+moved = dict(out["design"], raf_ext=dict(knots=[0, 1]))
+with patch.object(o, "to_six", side_effect=[out["design"], moved]), patch.object(o, "_log_knots"), \
+        patch.object(o, "_search", side_effect=[first, second]):
+    chosen = o.optimise(S, log=lambda s: None)
+assert chosen["result"]["ok"] and chosen["evals"] == 2 * out["evals"]
+
+# Enumerate without the optimiser's encode/decode, linking or search logic.
+small = dict(S, options=dict(rafter_six_sections=False))
+feasible = []
+for a, b, c, d, e in product([350, 450], repeat=5):
+    trial = dict(raf_ext=dict(knots=[0, .5, 1], D=[a, b, c], plates=[[8, 200, 10]] * 2),
+                 col_ext=dict(knots=[0, 1], D=[d, e], plates=[[8, 200, 10]]))
+    result = o.evaluate(small, trial, buckling=False)
+    if result["ok"]:
+        feasible.append(result["cost"])
+with patch.dict(o.CAT, D=[350, 450], tw=[8], bf=[200], tf=[10]):
+    opt = o.optimise(small, workers=1, log=lambda s: None)
+assert len(feasible) == 14 and opt["result"]["ok"] and math.isclose(opt["result"]["cost"], min(feasible))
+# Two 6 m columns, two 7.5 m half spans at 1:10. Mean clear web depth 380 / 355 mm.
+mass = 7850 * (12 * (.004 + .008 * .380) + 2 * math.hypot(7.5, .75) * (.004 + .008 * .355))
+assert math.isclose(min(feasible), mass)
+print(f"15 m catalogue: {len(feasible)}/32 feasible, optimum {mass:.3f} kg")
+
+limits = dict(small["limits"], dc_target=.95)
+drift = max(row["ratio"] for row in opt["result"]["rows"] if row["check"].startswith("drift"))
+limits["eave_drift"] *= .98 / drift
+test = o.evaluate(dict(small, limits=limits), opt["design"])
+assert test["ok"] and math.isclose(test["max_ratio"], .98)
+for invalid in (0, 1.01, math.nan):
+    limits["dc_target"] = invalid
+    assert not o.evaluate(dict(small, limits=limits), opt["design"])["ok"]
+
 S["options"] = dict(slender_web=True)
 out_sw = o.optimise(S, start=out["design"], log=lambda s: None, shake_passes=0, workers=1)
 assert out_sw["result"]["ok"] and out_sw["result"]["weight"] <= res["weight"] + 1e-6
@@ -263,4 +314,56 @@ sR = LinearFrame2D(mR).solve({1: 1.0})
 assert abs(sum(v[1] for v in sR["R"].values()) + mR.case_totals(1)["FY"]) < 1e-6
 print(f"angle truss: {len(o.CAT['angle'])} class-3 double angles at fy {G['fy']:g}, seed {rG['weight']:.0f} kg + "
       f"{cG['gusset_kg']:.0f} kg gussets; single-ridge truss {len(mR.members)} members")
+assert o._truss_limit([(-100, 1), (.2, 2)], {2}) == 250
+assert o._truss_limit([(-100, 1), (.2, 2)], {1}) == 180
+assert o._truss_limit([(-100, 1), (0, 2)], {1}) == 400
+
+# STAAD gate: reuse analysis data only to exercise the parser-coverage and decision paths.
+base = opt["result"]
+force = {(mid, lc): ends[i] for lc, ends in base["ends"].items() for i, mid in enumerate(base["mids"])}
+code = {mid: dict(status="PASS", ratio=.9, slender=False) for mid in base["mids"]}
+uv = {}
+with tempfile.TemporaryDirectory() as td, patch.object(o, "_run", return_value="") as runner, \
+        patch.object(o, "parse_forces", return_value=force), patch.object(o, "parse_displacements", return_value=uv), \
+        patch.object(o, "parse_code_check", return_value=code):
+    def verify():
+        return o.staad_verify(small, opt["design"], td, log=lambda _: None)
+
+    with np.testing.assert_raises_regex(RuntimeError, "displacement"):
+        verify()
+    uv.update({(n, c["lc"]): (0, 0) for n in base["model"].nodes for c in base["model"].sls})
+    assert verify()["ok"]
+    code[base["mids"][0]]["status"] = "FAIL"
+    assert not verify()["ok"]
+    code[base["mids"][0]]["status"] = "PASS"
+    runner.return_value = "Load case 1001 is divergent"
+    assert not verify()["ok"]
+    code.pop(base["mids"][0])
+    with np.testing.assert_raises_regex(RuntimeError, "code checks"):
+        verify()
+    force[next(iter(force))] = [[0] * 6]
+    with np.testing.assert_raises_regex(RuntimeError, "end forces"):
+        verify()
+# A STAAD code failure can govern even when our own ratios are below 1.
+targets = []
+def search(inp, **kwargs):
+    targets.append(inp["limits"]["dc_target"])
+    return dict(opt)
+
+failed = dict(ok=False, staad_max=1.349, staad_fail=[20001], staad_slender=[], pdelta_warnings=[],
+              rows=base["rows"], max_ratio=base["max_ratio"])
+passed = dict(failed, ok=True, staad_max=.939, staad_fail=[])
+with tempfile.TemporaryDirectory() as td, patch.object(o, "optimise", search), \
+        patch.object(o, "staad_verify", side_effect=[failed, passed]):
+    retry = o.optimise_verified(small, td, log=lambda _: None)
+assert np.allclose(targets, [1, .995 / 1.349]) and len(targets) == 2 and o._feasible(retry)
+
+
+cost = o.installed_cost(small, base)
+both = dict(peb=opt, truss=dict(opt), triggers=[], cost=dict(peb=dict(cost, total=80), truss=dict(cost, total=100)))
+assert "20.0 %" in o.compare_report(both)
+both["peb"]["verification_required"] = True
+assert "cheapest" not in o.compare_report(both)
+both["peb"]["verify"] = dict(ok=False)
+assert "cheapest" not in o.compare_report(both)
 print("OPTIMISER CHECKS PASSED")

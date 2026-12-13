@@ -211,7 +211,7 @@ def frame_input(inp: dict, design: dict) -> FrameInput:
                    sections={sd: {r: sec_props(inp, n) for r, n in zip(ROLES, T[sd])} for sd in ("ext", "int") if sd in T})
     cr = inp.get("crane", {})
     cranes = [Crane(int(sp) - 1, cr["bracket_level"], cr["e"], cr["capacity_kN"], cr["bridge_kN"], cr["crab_kN"],
-                    cr["a_min"], cr["wheel_base"], int(cr["wheels_per_rail"]), cr["gantry_kNm"], cr["gantry_depth"],
+                    cr["a_min"], cr["wheel_base"], cr["wheels_per_rail"], cr["gantry_kNm"], cr["gantry_depth"],
                     cr["impact"], cr["surge"]) for sp in cr.get("spans", [])]
     return FrameInput(
         name=inp["name"], spans=list(inp["spans"]), eave_height=inp["eave_height"], slope=inp["slope"],
@@ -698,16 +698,26 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
                     sl = abs(b["D"] - a["D"]) * 1000 / (b["s"] - a["s"])
                     rows.append(dict(line=ln["name"], member=0, j=a["j"], D_mm=round(1000 * max(a["D"], b["D"])),
                                      check=f"taper {tmax:g}mm/m", ratio=sl / tmax, lc=0, N=0.0, V=0.0, M=sl))
+    if not rows or not all(math.isfinite(row["ratio"]) for row in rows):
+        raise ValueError("missing or non-finite design ratios")
+    # Station and point-load D/C use the strength target; other ratios already include their limits.
+    for row in rows:
+        row["limit"] = target if row["member"] and row["lc"] in E else 1.0
     return dict(rows=rows, max_ratio=max(r["ratio"] for r in rows),
-                viol=sum(max(0.0, r["ratio"] - target) for r in rows), stiffeners=stiffeners)
+                viol=sum(max(0.0, r["ratio"] - r["limit"]) for r in rows), stiffeners=stiffeners)
+
+
+def _truss_limit(forces, wind):
+    # IS 800 Table 3. Ignore only numerical noise in kN, not small real reversals.
+    compression = {lc for n, lc in forces if n > 1e-7}
+    return 180 if compression - wind else 250 if compression else 400
 
 
 def _truss_rows(mdl: FrameModel, inp: dict, pts: dict, Ls: dict, pts_all: dict | None = None) -> list:
     """Truss members at the frame's steel grade: IS 800 station ratios (is800 tube_ / angle_ratios), Table 3
     slenderness - 180 if compressed in a combination without wind (i), 250 if compressed only with wind (iii),
     400 if never compressed (vi) - and for tubes the joint rules b_web / b_chord in [0.35, 1] (web welded onto
-    the chord face; CIDECT RHS-joint validity range, joint resistance not checked).
-    Compression = N > max(1 kN, 2 % of the member's max |N|)."""
+    the chord face; CIDECT RHS-joint validity range, joint resistance not checked)."""
     fy, fu = float(inp["fy"]), float(inp.get("fu", 490.0))
     wind = {c["lc"] for c in mdl.uls if any(lc in mdl.lc_wl for lc, _ in c["pairs"])}
     rows = []
@@ -743,20 +753,17 @@ def _truss_rows(mdl: FrameModel, inp: dict, pts: dict, Ls: dict, pts_all: dict |
                 j, N, V, M, lc = pts[mid][i]
                 worst[jj] = dict(line=m["line_name"], member=mid, j=j, D_mm=H, check=names[ck[i]], ratio=float(val[i]),
                                  lc=lc, N=N, V=V, M=M, stiff_k=0, tension_field=False)
-        Na = np.array([q[1] for q in allp], dtype=float)
-        tol = max(1.0, 0.02 * float(np.max(np.abs(Na)))) if len(Na) else 1.0
-        comp = {q[4] for q, n in zip(allp, Na > tol) if n}
-        cw, cg = bool(comp & wind), bool(comp - wind)
-        lim = 180 if cg else 250 if cw else 400
+        lim = _truss_limit(((q[1], q[4]) for q in allp), wind)
         rows += list(worst.values()) + [dict(line=m["line_name"], member=mid, j=m["j"], D_mm=H, check=f"KL/r <= {lim}",
                                              ratio=cp["KLr"] / lim, lc=0, N=0.0, V=0.0, M=cp["KLr"], stiff_k=0,
                                              tension_field=False)]
     tr = mdl.fi.truss
     for sd, S in (tr.sections.items() if tr and truss_family(inp) == "tube" else ()):
-        b0 = min(S["top"]["B"], S["bot"]["B"])
+        narrow, wide = sorted((S["top"]["B"], S["bot"]["B"]))
         for role in ("vert", "diag"):
-            beta = S[role]["B"] / b0
-            for chk, ratio in (("joint b1/b0 <= 1", beta), ("joint b1/b0 >= 0.35", 0.35 / beta)):
+            b = S[role]["B"]
+            for chk, beta, ratio in (("joint b1/b0 <= 1", b / narrow, b / narrow),
+                                     ("joint b1/b0 >= 0.35", b / wide, 0.35 * wide / b)):
                 rows.append(dict(line=f"{sd} {role}", member=0, j=0, D_mm=round(S[role]["H"] * 1000), check=chk,
                                  ratio=ratio, lc=0, N=0.0, V=0.0, M=beta, stiff_k=0, tension_field=False))
     return rows
@@ -800,16 +807,14 @@ def size_truss(inp: dict, design: dict, r: dict | None = None, rounds: int = 4, 
                 pts = [(N, V, M, c["lc"]) for c in mdl.uls
                        for _, N, V, M in end_forces_to_stations(m, E2[c["lc"]][i, 0], E2[c["lc"]][i, 1])]
                 A = np.array([p[:3] for p in pts], dtype=float)
-                tol = max(1.0, 0.02 * float(np.max(np.abs(A[:, 0])))) if len(A) else 1.0
-                comp = {p[3] for p, n in zip(pts, A[:, 0] > tol) if n}
-                lim = 180 if comp - wind else 250 if comp & wind else 400       # Table 3
+                lim = _truss_limit(((p[0], p[3]) for p in pts), wind)
                 dem.append((m, A, lim))
 
             def passes(s):
                 for m, A, lim in dem:
                     da = s["shape"] == "DA"
                     cp = (angle_capacities if da else tube_capacities)(s, fy, fu, Ls[m["id"]][3], Ls[m["id"]][2])
-                    if cp["KLr"] / lim > target:
+                    if cp["KLr"] / lim > 1.0:
                         return False
                     if len(A):
                         rr = (angle_ratios_v if da else tube_ratios_v)(cp, A[:, 0], A[:, 1], A[:, 2])
@@ -819,13 +824,13 @@ def size_truss(inp: dict, design: dict, r: dict | None = None, rounds: int = 4, 
             k = next((q for q, s in enumerate(secs) if passes(s)), None)
             if k is not None and sd in T:
                 T[sd][ROLES.index(role)] = cat[k]
-        if fam == "tube":                                  # joint rule: 0.35 b0 <= b_web <= b0, b0 = narrower chord
+        if fam == "tube":
             for sd in [s for s in ("ext", "int") if s in T]:
-                b0 = min(TUBE[T[sd][0]]["B"], TUBE[T[sd][1]]["B"])
+                narrow, wide = sorted((TUBE[T[sd][0]]["B"], TUBE[T[sd][1]]["B"]))
                 for ri in (2, 3):
                     cur = cat.index(T[sd][ri]) if T[sd][ri] in cat else 0
-                    ok = [q for q in range(cur, len(cat)) if 0.35 * b0 <= TUBE[cat[q]]["B"] <= b0]
-                    if ok and not 0.35 * b0 <= TUBE[T[sd][ri]]["B"] <= b0:
+                    ok = [q for q in range(cur, len(cat)) if 0.35 * wide <= TUBE[cat[q]]["B"] <= narrow]
+                    if ok and not 0.35 * wide <= TUBE[T[sd][ri]]["B"] <= narrow:
                         T[sd][ri] = cat[ok[0]]
         if T == design["truss"]:
             break
@@ -847,6 +852,24 @@ def _g_local(e: dict) -> np.ndarray:
     return g
 
 
+PDELTA_MAX_ITER = 25
+
+
+def _validate_limits(inp):
+    lim = inp["limits"]
+    if not math.isfinite(inp["fy"]) or inp["fy"] <= 0 or not math.isfinite(inp.get("fu", 490)) or inp.get("fu", 490) < inp["fy"]:
+        raise ValueError("Steel strengths must be finite with fu >= fy > 0 MPa")
+    for key in ("time_limit_min", "taper_max"):
+        if not math.isfinite(lim.get(key, 0)) or lim.get(key, 0) < 0:
+            raise ValueError(f"{key} must be finite and non-negative")
+    if not 0 < lim["dc_target"] <= 1:
+        raise ValueError("Strength D/C target must be in (0, 1]")
+    for key in ("rafter_defl", "eave_drift", "crane_drift", "rail_spread_mm"):
+        value = lim.get(key, 1.0)
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{key} must be finite and positive")
+
+
 def _fail(msg: str) -> dict:
     return dict(ok=False, weight=1e9, cost=1e9, max_ratio=99.0, viol=1e6, rows=[], error=msg)
 
@@ -858,6 +881,7 @@ def evaluate(inp: dict, design: dict, only=None, buckling: bool = True) -> dict:
     buckling: elastic lambda_cr of the gravity combinations (reported, not a design check - the P-Delta
     analysis itself rejects an unstable frame); the search skips it, the final design gets it."""
     try:
+        _validate_limits(inp)
         mdl = FrameModel(frame_input(inp, design))
     except ValueError as ex:
         return _fail(str(ex))
@@ -896,9 +920,17 @@ def evaluate(inp: dict, design: dict, only=None, buckling: bool = True) -> dict:
     except LinAlgError:
         return _fail("singular stiffness (mechanism) - check releases / connectivity")
     fe.solver = lambda b: B.solve(fK, b)
-    need = sorted({lc for c in mdl.uls + mdl.sls for lc, _ in c["pairs"]})
-    sol = {lc: fe.solve({lc: 1.0}) for lc in need}
-    U = {lc: np.array([sol[lc]["u"][nd] for nd in fe.ids]).ravel() for lc in need}      # dof order = ids
+    uls_prim = {lc for c in uls for lc, _ in c["pairs"]}
+    sls_prim = {lc for c in mdl.sls for lc, _ in c["pairs"]}
+    Ff, FEF, U = {}, {}, {}
+    for lc in sorted(uls_prim | sls_prim):
+        load, fixed = fe.assemble_loads({lc: 1.0})
+        if lc in uls_prim:
+            Ff[lc] = load[free]
+            FEF[lc] = np.array([fixed[mid] for mid in mids])
+        if lc in sls_prim:
+            U[lc] = np.zeros(fe.ndof)
+            U[lc][free] = fe.solver(load[free])
 
     def local(u):                                                       # element local displacements
         return np.einsum("eij,ej->ei", Tm, u[idx])
@@ -908,18 +940,12 @@ def evaluate(inp: dict, design: dict, only=None, buckling: bool = True) -> dict:
         out[:, :, [0, 1, 5]] = f.reshape(-1, 2, 3)
         return out
 
-    uls_prim = sorted({lc for c in uls for lc, _ in c["pairs"]})
-    Ff = {lc: B.matvec_band(Kband, U[lc][free]) for lc in uls_prim}
-    FEF = {}
-    for lc in uls_prim:
-        f = np.array([sol[lc]["ends"][mid] for mid in mids])[:, :, [0, 1, 5]].reshape(-1, 6)
-        FEF[lc] = f - np.einsum("eij,ej->ei", Kl, local(U[lc]))
     E2 = {}
     for c in uls:                                                       # P-Delta, N iterated
         F = sum(f * Ff[lc] for lc, f in c["pairs"])
         fef = sum(f * FEF[lc] for lc, f in c["pairs"])
         N = np.zeros(len(mids))                                         # first pass = first order
-        for it in range(10):
+        for it in range(PDELTA_MAX_ITER):
             try:
                 cf = B.factor(kband(N)) if it else fK
             except LinAlgError:
@@ -927,15 +953,22 @@ def evaluate(inp: dict, design: dict, only=None, buckling: bool = True) -> dict:
             u = np.zeros(fe.ndof)
             u[free] = B.solve(cf, F)
             f = np.einsum("eij,ej->ei", Kl - N[:, None, None] * Gl, local(u)) + fef
-            if np.max(np.abs(f[:, 0] - N)) < 1e-3 * max(1.0, np.max(np.abs(N))):
+            if not np.isfinite(f).all():
+                return _fail(f"non-finite P-Delta forces under {c['title']}")
+            # Opposite end signs. Mean compression includes distributed axial load.
+            next_N = (f[:, 0] - f[:, 3]) / 2
+            if np.all(np.abs(next_N - N) <= 1e-5 * (1.0 + np.abs(next_N))):
                 break
-            N = f[:, 0]
+            N = next_N
+        else:
+            return _fail(f"P-Delta did not converge under {c['title']}")
         E2[c["lc"]] = to_ends(f)
     lam = {}
     Ksp = Kinv = None
     for c in uls:                                                       # K phi = lambda Kg phi
         if c["gravity_only"] and only is None and buckling:             # reported only, not a design check
-            N = E2[c["lc"]][:, 0, 0]
+            axial = E2[c["lc"]][:, :, 0]
+            N = (axial[:, 0] - axial[:, 1]) / 2
             G = csr_matrix((N[g_el] * gv, (ga, gb)), shape=(nf, nf))
             if Ksp is None:
                 Ksp = csr_matrix((Kv, (kr, kc)), shape=(nf, nf))
@@ -954,6 +987,8 @@ def evaluate(inp: dict, design: dict, only=None, buckling: bool = True) -> dict:
 
     def disp(lc):
         arr = sum(f * U[l] for l, f in cmap[lc]["pairs"]).reshape(-1, 3)
+        if not np.isfinite(arr).all():
+            raise ValueError(f"non-finite service displacements under LC {lc}")
         return {nd: arr[i, :2] for i, nd in enumerate(fe.ids)}
 
     try:
@@ -964,6 +999,8 @@ def evaluate(inp: dict, design: dict, only=None, buckling: bool = True) -> dict:
     sm = res["stiffeners"]
     weight = sum(w.values()) + sm["mass"]
     pen = float(inp.get("options", {}).get("stiffener_penalty_kg", 0.0))
+    if not math.isfinite(weight) or not math.isfinite(pen) or pen < 0:
+        return _fail("invalid design weight or stiffener penalty")
     res.update(ok=res["viol"] <= 0, weight=weight, cost=weight + pen * sm["n"], line_mass=w, lam_cr=lam,
                lam_cr_gravity=min(lam.values()) if lam else math.inf, model=mdl, ends=E2, mids=mids,
                screened=only is not None)
@@ -1207,9 +1244,14 @@ def _eval_stripped(args):
     """Worker: evaluate without the (unpicklable-heavy) model object."""
     inp, design, only = args
     r = evaluate(inp, design, only, buckling=False)
-    for k in ("model", "ends", "mids"):
-        r.pop(k, None)
-    return r
+    summary = {k: r[k] for k in ("ok", "viol", "cost", "weight", "max_ratio")}
+    if only is None:
+        summary["governing"] = {row["lc"] for row in r["rows"]}
+    return summary
+
+
+def _rank(r):
+    return (not r["ok"], r["viol"], r["cost"])
 
 
 def optimise(inp: dict, start: dict | None = None, log=print, stop=lambda: False, shake_passes=1,
@@ -1217,6 +1259,7 @@ def optimise(inp: dict, start: dict | None = None, log=print, stop=lambda: False
     """Discrete greedy minimisation of cost = steel weight (+ stiffener penalty). Returns dict(design, result, evals, seconds).
     Six-section rafters: knots from the start design's moment envelope, search, knots re-derived from the result's
     envelope and, if they moved, one more search from there."""
+    _validate_limits(inp)
     t0 = time.time()
     limit = 60.0 * float(inp.get("limits", {}).get("time_limit_min", 0) or 0)
     user_stop, said = stop, []
@@ -1238,9 +1281,11 @@ def optimise(inp: dict, start: dict | None = None, log=print, stop=lambda: False
         if any(d1[t]["knots"] != out["design"][t]["knots"] for t in SIX if t in d1):
             log("six-section knots moved with the optimised moment envelope -> search once more")
             _log_knots(inp, d1, log)
-            evals = out["evals"]
-            out = _search(inp, d1, log, stop, shake_passes, workers)
-            out["evals"] += evals
+            other = _search(inp, d1, log, stop, shake_passes, workers)
+            first = out
+            out = min((first, other), key=lambda candidate: _rank(candidate["result"]))
+            for key in ("evals", "screened"):
+                out[key] = first[key] + other[key]
     out["seconds"] = time.time() - t0
     return out
 
@@ -1275,7 +1320,7 @@ def _search(inp: dict, start: dict, log, stop, shake_passes, workers) -> dict:
     smemo = {}
 
     def learn(r):
-        new = {row["lc"] for row in r.get("rows", ()) if row.get("lc") in uls_all} - screen["active"]
+        new = (r.pop("governing") & uls_all) - screen["active"]
         if new:
             screen["active"] |= new
             screen["ver"] += 1
@@ -1298,9 +1343,9 @@ def _search(inp: dict, start: dict, log, stop, shake_passes, workers) -> dict:
             pool = None
             res = list(map(_eval_stripped, args))
         for k, rr in zip(todo, res):
-            store[key(k)] = rr
             if not scr:
                 learn(rr)
+            store[key(k)] = rr
         return [memo.get(tuple(y)) or store[key(y)] for y in xs]
 
     def f(x):
@@ -1313,33 +1358,37 @@ def _search(inp: dict, start: dict, log, stop, shake_passes, workers) -> dict:
         """Up to `workers` successive steps of variable i in direction d (catalogue bounds respected)."""
         out, y = [], x
         while len(out) < (workers if pool else 1) and 0 <= y[i] + d < len(_catof(var[i])):
-            y = step(y, i, d)
-            out.append(y)
+            z = step(y, i, d)
+            if (z[i] - y[i]) * d <= 0:
+                break
+            out.append(z)
+            y = z
         return out
 
     def repair(x):
         r = f(x)
         while r["viol"] > 0 and not stop():
             cand = [i for i in range(len(x)) if x[i] + 1 < len(_catof(var[i]))]
-            best, best_score = None, 0.0
-            for i, ry in zip(cand, fmany([step(x, i, 1) for i in cand])):
-                if ry["viol"] < r["viol"]:
-                    score = (r["viol"] - ry["viol"]) / max(ry["cost"] - r["cost"], 0.5)
-                    if score > best_score:
-                        best, best_score = i, score
+            proposals = [step(x, i, 1) for i in cand]
+
+            def score(ry):
+                return (r["viol"] - ry["viol"]) / max(ry["cost"] - r["cost"], 0.5)
+
+            ranked = sorted(zip(cand, proposals, fmany(proposals)), key=lambda p: -score(p[2]))
+            best = next((i for i, y, estimate in ranked if score(estimate) > 0 and score(f(y)) > 0), None)
             if best is None:
                 log("  repair stuck: no single step reduces the violation (catalogue limit?)")
                 return x, r
-            x, r = step(x, best, 1), f(step(x, best, 1))
-            while r["viol"] > 0:                                          # line search on the same variable:
-                ys = ahead(x, best, 1)                                    # next steps evaluated in parallel,
-                n_ok = 0                                                  # accepted in order as before
-                for y, ry in zip(ys, fmany(ys)):
-                    if ry["viol"] >= r["viol"] or (r["viol"] - ry["viol"]) / max(ry["cost"] - r["cost"], 0.5) < best_score / 2:
+            y = step(x, best, 1)
+            best_score = score(f(y))
+            x, r = y, f(y)
+            while r["viol"] > 0 and not stop():
+                ys = ahead(x, best, 1)
+                n_ok = 0
+                for y, ry in zip(ys, fmany(ys, full=True)):
+                    if score(ry) < best_score / 2:
                         break
                     x, r, n_ok = y, ry, n_ok + 1
-                if r.get("screened"):
-                    r = f(x)                                              # full check of the accepted step
                 if not ys or n_ok < len(ys):
                     break
             log(f"  repair  {r['weight']:8.1f} kg  max D/C {r['max_ratio']:.3f}  violation {r['viol']:.3f}")
@@ -1371,26 +1420,23 @@ def _search(inp: dict, start: dict, log, stop, shake_passes, workers) -> dict:
         r = f(x)
         while not stop():
             cand = [i for i in range(len(x)) if x[i] > 0]
-            ok = [(r["cost"] - ry["cost"], i) for i, ry in zip(cand, fmany([step(x, i, -1) for i in cand]))
-                  if ry["ok"] and ry["cost"] < r["cost"]]
-            i = next((i for _, i in sorted(ok, reverse=True)       # largest saving that passes every combination
-                      if not screen["on"] or f(step(x, i, -1))["ok"]), None)
+            def cheaper(ry):
+                return ry["ok"] and ry["cost"] < r["cost"] - 1e-6
+
+            ys = [step(x, i, -1) for i in cand]
+            ranked = sorted(zip(cand, ys, fmany(ys)), key=lambda p: p[2]["cost"])
+            i = next((i for i, y, estimate in ranked if cheaper(estimate) and cheaper(f(y))), None)
             if i is None:
                 break
-            x, r = step(x, i, -1), f(step(x, i, -1))
-            while True:                                                   # line search downwards (parallel)
+            x = step(x, i, -1)
+            r = f(x)
+            while not stop():
                 ys = ahead(x, i, -1)
-                n_ok, last = 0, (x, r)
-                for y, ry in zip(ys, fmany(ys)):
-                    if not (ry["ok"] and ry["cost"] < r["cost"]):
+                n_ok = 0
+                for y, ry in zip(ys, fmany(ys, full=True)):
+                    if not cheaper(ry):
                         break
                     x, r, n_ok = y, ry, n_ok + 1
-                if r.get("screened"):                                     # confirm with every combination;
-                    rf = f(x)                                             # if it fails, step back one at a time
-                    while not rf["ok"] and tuple(x) != tuple(last[0]):
-                        x = step(x, i, 1)
-                        rf, n_ok = f(x), 0
-                    r = rf
                 if not ys or n_ok < len(ys):
                     break
             log(f"  trim    {r['weight']:8.1f} kg  max D/C {r['max_ratio']:.3f}  ({vlabel(var[i])})")
@@ -1399,11 +1445,12 @@ def _search(inp: dict, start: dict, log, stop, shake_passes, workers) -> dict:
     try:
         log(f"variables: {len(var)} (after linking {sum(len(g) for g in var)} slots) over {', '.join(tpls)}; "
             f"{workers} worker process(es)")
-        if is_truss:                                                     # start from fully stressed truss sections
+        f(x)  # Preserve a feasible start even if truss resizing or a later shake fails.
+        if is_truss and not stop():
             x = fsd(x)
         x, r = repair(x)
         x, r = trim(x)
-        for _ in range(shake_passes):                                     # step down + repair, keep if lighter
+        for _ in range(shake_passes):
             improved = False
             for i in range(len(x)):
                 if x[i] == 0 or not r["ok"] or stop():
@@ -1418,8 +1465,12 @@ def _search(inp: dict, start: dict, log, stop, shake_passes, workers) -> dict:
     finally:
         if pool:
             pool.shutdown(cancel_futures=True)
-    design = decode(inp, var, x, start)
-    r = evaluate(inp, design)                                             # with model, for drawing/export
+    # Parallel batches can discover a better solution beyond a rejected step.
+    x = min(memo, key=lambda y: _rank(memo[y]))
+    design = decode(inp, var, list(x), start)
+    r = evaluate(inp, design)
+    if r.get("error"):
+        raise ValueError(r["error"])
     scr = f" + {len(smemo)} screened ({len(screen['active'])} of {len(uls_all)} ULS combinations)" if screen["on"] else ""
     log(f"done: {r['weight']:.1f} kg ({r['stiffeners']['n']} stiffeners), max D/C {r['max_ratio']:.3f}, {len(memo)} analyses"
         f"{scr}, {time.time() - t0:.0f} s")
@@ -1522,6 +1573,13 @@ def _cmd(head: str, ids: list) -> list:
     return lines + [cur]
 
 
+def _sls_nodes(mdl):
+    nodes = {mdl.col_top(c) for c in range(len(mdl.fi.spans) + 1)}
+    nodes |= {st["node"] for ln in mdl.lines if ln["type"] == "raf" for st in ln["stations"]}
+    nodes |= {n for ci in mdl.crane_info for n in ci["tips"]}
+    return nodes
+
+
 def _sls_block(mdl: FrameModel, inp: dict, prints: bool) -> list:
     """SLS output for the IS 800 Table 6 checks the optimiser makes: the limits as comments and the joint
     displacements of the column tops, rafter stations and crane rails under every SLS combination.
@@ -1534,9 +1592,7 @@ def _sls_block(mdl: FrameModel, inp: dict, prints: bool) -> list:
     if mdl.crane_info:
         L += [f"*   crane rail drift <= H_rail/{lim.get('crane_drift', 200):g} and rail gauge change <= "
               f"{lim.get('rail_spread_mm', 10):g} mm (CL, 0.8(CL+W))"]
-    nodes = {mdl.col_top(c) for c in range(len(mdl.fi.spans) + 1)}
-    nodes |= {st["node"] for ln in mdl.lines if ln["type"] == "raf" for st in ln["stations"]}
-    nodes |= {n for ci in mdl.crane_info for n in ci["tips"]}
+    nodes = _sls_nodes(mdl)
     return (L + _cmd("LOAD LIST", [c["lc"] for c in mdl.sls])
             + (["PRINT JOINT DISPLACEMENTS ALL"] if prints else _cmd("PRINT JOINT DISPLACEMENTS LIST", sorted(nodes))))
 
@@ -1571,6 +1627,11 @@ def export_std(inp: dict, design: dict, folder, r0: dict | None = None, prints: 
     save_json(folder / f"{name}_design.json", dict(input=inp, design=design))
     log(f"STAAD files with design parameters written to {folder}")
     return paths
+
+
+def _code_members(mdl):
+    # PRISMATIC double angles have no STAAD code check.
+    return [m["id"] for m in mdl.members if not (m.get("sec") and m["sec"]["shape"] == "DA")]
 
 
 def _design_block(mdl: FrameModel, inp: dict, r: dict) -> list:
@@ -1608,7 +1669,7 @@ def _design_block(mdl: FrameModel, inp: dict, r: dict) -> list:
         L += [f"TST 1 MEMB {x}" for x in _ranges(sorted(m for ms in stiff.values() for m in ms))]   # TSP = spacing
         for val, mids in sorted(stiff.items()):
             L += [f"TSP {val:g} MEMB {x}" for x in _ranges(mids)]
-    chk = [m["id"] for m in mdl.members if not (m.get("sec") and m["sec"]["shape"] == "DA")]  # PRISMATIC: ours only
+    chk = _code_members(mdl)
     return L + ["TRACK 2 ALL"] + (["CHECK CODE ALL"] if len(chk) == len(mdl.members) else _cmd("CHECK CODE MEMB", chk))
 
 
@@ -1625,19 +1686,30 @@ def staad_verify(inp: dict, design: dict, folder: Path, log=print) -> dict:
     log(f"STAAD: running {paths['SLS'].name} ...")
     sls = _run(paths["SLS"])
     F, U = parse_forces(uls), parse_displacements(sls)
-    missing = [k for k in ((m["id"], lc) for m in mdl.members for lc in uls_lcs) if k not in F]
+    for m in mdl.members:
+        for lc in uls_lcs:
+            pair = F.get((m["id"], lc))
+            if pair is None or np.shape(pair) != (2, 6) or not np.isfinite(pair).all():
+                raise RuntimeError(f"Missing or invalid member end forces: member {m['id']}, LC {lc}")
+    nodes = _sls_nodes(mdl)
+    for c in mdl.sls:
+        for nd in nodes:
+            uv = U.get((nd, c["lc"]))
+            if uv is None or len(uv) != 2 or not np.isfinite(uv).all():
+                raise RuntimeError(f"Missing or invalid displacement: joint {nd}, LC {c['lc']}")
+    code = parse_code_check(uls)
+    missing = set(_code_members(mdl)) - code.keys()
     if missing:
-        raise RuntimeError(f"{len(missing)} member/load results missing from the .ANL, e.g. {missing[0]}")
+        raise RuntimeError(f"Missing STAAD code checks for {len(missing)} members, e.g. {min(missing)}")
 
     def ends(lc):
         return {m["id"]: (F[m["id"], lc][0], F[m["id"], lc][1]) for m in mdl.members}
 
     def disp(lc):
-        return {nd: U.get((nd, lc), (0.0, 0.0)) for nd in mdl.nodes}
+        return {nd: U[nd, lc] for nd in nodes}
     layout = r0["stiffeners"]["layout"]
     res = check_design(mdl, inp, ends, disp, stiff=layout,          # same stiffeners + end posts, STAAD forces
                        posts=r0["stiffeners"].get("end_posts", []))
-    code = parse_code_check(uls)
     # STAAD's IS800 check is not a valid 2nd opinion where it (a) designs slender sections on gross properties
     # or (b) the panel relies on tension field 8.4.2.2(b). Stiffened (a) panels are judged: TST 1 + TSP c give
     # STAAD's shear capacity with the stiffeners (147.0 vs our 148.1 kN on the demo, 79.6 kN unstiffened).
@@ -1652,11 +1724,12 @@ def staad_verify(inp: dict, design: dict, folder: Path, log=print) -> dict:
                 diff.setdefault(lc, []).append((abs(r0["ends"][lc][i, e, 5] - F[mid, lc][e][5]), abs(F[mid, lc][e][5])))
     force_diff = max(max(a for a, _ in v) / max(max(b for _, b in v), 1e-9) for v in diff.values())
     res.update(staad_code=code, staad_slender=[m for m, v in code.items() if v["slender"]], staad_stiffened=stiffened,
-               staad_fail=[m for m, v in judged.items() if v["status"] != "PASS" or v["slender"]],
+               staad_fail=[m for m, v in judged.items() if v["status"] != "PASS" or v["slender"]
+                           or not math.isfinite(v["ratio"]) or v["ratio"] > inp["limits"]["dc_target"]],
                staad_max=max((v["ratio"] for v in judged.values()), default=float("nan")), files=paths, model=mdl,
                weight=r0["weight"], stiffeners=r0["stiffeners"], force_diff=force_diff,
-               pdelta_warnings=sorted({int(x) for x in re.findall(r"Load case\s+(\d+) is divergent", uls)}))
-    res["ok"] = res["viol"] <= 0
+               pdelta_warnings=sorted({int(x) for x in re.findall(r"Load case\s+(\d+)\s+is divergent", uls, re.I)}))
+    res["ok"] = res["viol"] <= 0 and not res["staad_fail"] and not res["pdelta_warnings"]
     return res
 
 
@@ -1665,14 +1738,20 @@ def staad_max_text(v: dict) -> str:
             else "n/a (every member is slender or stiffened - STAAD's check not valid there)")
 
 
-def optimise_verified(inp: dict, folder: Path, log=print, stop=lambda: False, rounds=3, start=None) -> dict:
-    """Search with the fast engine, verify in STAAD, tighten and repeat until STAAD forces pass too."""
+def optimise_verified(inp: dict, folder: Path, log=print, stop=lambda: False, rounds=3, start=None, workers=None) -> dict:
+    """Tighten only for numerical strength overruns; never substitute a search for verification."""
+    if rounds < 1:
+        raise ValueError("At least one verification round is required")
     work = copy.deepcopy(inp)
     target = inp["limits"]["dc_target"]
     out = None
     for k in range(rounds):
         log(f"=== round {k + 1}: internal D/C target {work['limits']['dc_target']:.3f}")
-        out = optimise(work, start=start, log=log, stop=stop)
+        out = optimise(work, start=start, log=log, stop=stop, workers=workers)
+        out["verification_required"] = True
+        if k:
+            # Tightening is a search margin, not the acceptance criterion.
+            out["result"] = evaluate(inp, out["design"])
         if stop():
             break
         Path(folder).mkdir(parents=True, exist_ok=True)                  # keep the search if STAAD/PC dies
@@ -1682,14 +1761,27 @@ def optimise_verified(inp: dict, folder: Path, log=print, stop=lambda: False, ro
         log(f"STAAD forces: max D/C {v['max_ratio']:.3f} (target {target}); STAAD IS800 max ratio "
             f"{staad_max_text(v)}, {len(v['staad_fail'])} member(s) FAIL"
             + (f", {len(v['staad_slender'])} slender (checked by our 8.2.1.1(a) only)" if slender_web(inp) else "/slender"))
-        if v["ok"]:
+        if v["ok"] or v["pdelta_warnings"]:
             break
-        work["limits"]["dc_target"] *= target / v["max_ratio"] * 0.995
+        strength = max((row["ratio"] for row in v["rows"] if row["member"] and row["lc"]), default=0)
+        if v["staad_fail"]:
+            if not math.isfinite(v["staad_max"]):
+                break
+            strength = max(strength, v["staad_max"])
+        if strength <= target:
+            break
+        work["limits"]["dc_target"] *= target / strength * 0.995
         start = out["design"]
     return out
 
 
 # ============================================================================= report / export
+def _feasible(out):
+    if out.get("verification_required") or "verify" in out:
+        return out["result"]["ok"] and bool((out.get("verify") or {}).get("ok"))
+    return out["result"]["ok"]
+
+
 def report(inp: dict, out: dict) -> str:
     r, d = out["result"], out["design"]
     area = sum(inp["spans"]) * inp["bay"]
@@ -1700,7 +1792,13 @@ def report(inp: dict, out: dict) -> str:
          f"Steel (frame members + web stiffeners) {r['weight']:.0f} kg = {r['weight'] / area:.2f} kg/m2 plan"
          + (f"  [stiffeners {r['stiffeners']['n']} no., {r['stiffeners']['mass']:.0f} kg]" if r["stiffeners"]["n"] else ""),
          f"lambda_cr (gravity combos, elastic eigenvalue) {r['lam_cr_gravity']:.2f}; "
-         f"member forces from P-Delta analysis", ""]
+         "member forces from P-Delta analysis",
+         f"Internal checks: {'PASS' if r['ok'] else 'FAIL'}; strength target {inp['limits']['dc_target']:g}",
+         "Preliminary search; no guarantee of global minimum or code compliance.", ""]
+    if not out.get("verify") and not out.get("verification_required"):
+        L.append("Internal checks only - not STAAD verified; tapered member capacities may differ.")
+    if out.get("verification_required") and not out.get("verify"):
+        L.append("STAAD verification incomplete - not verified")
     if not inp["wind"]["cpe_verified"]:
         L += ["!!! Wind Cpe are placeholders - replace with IS 875-3 tables before issue !!!", ""]
     L.append("SECTIONS  (D at knots; plates tw x bf x tf per segment, mm)")
@@ -1738,7 +1836,7 @@ def report(inp: dict, out: dict) -> str:
     if mdl is not None and mdl.crane_info:
         L += ["", "CRANE LOADS (IS 875-2 6.3 / 6.4; IS 800 Table 4 crane combinations, Table 6 limits)",
               f"  SWL {cr['capacity_kN']:g} kN, bridge {cr['bridge_kN']:g} kN, crab {cr['crab_kN']:g} kN, a_min "
-              f"{cr['a_min']:g} m, wheel base {cr['wheel_base']:g} m x {cr['wheels_per_rail']} wheels/rail, impact "
+              f"{cr['a_min']:g} m, wheel pitch {cr['wheel_base']:g} m x {cr['wheels_per_rail']} wheels/rail, impact "
               f"{cr['impact']:g}, surge {cr['surge']:g}; bracket at {cr['bracket_level']:g} m, e = {cr['e']:g} m, rail "
               f"{cr['gantry_depth']:g} m above the seat"]
         for ci in mdl.crane_info:
@@ -1805,13 +1903,13 @@ def report(inp: dict, out: dict) -> str:
               + (f", of which {pu['n_extra']} stiffeners were added only for the purlin load" if pu["n_extra"] else "")]
     L += ["", "GOVERNING CHECKS (worst 15)", f"  {'line':<7}{'mem':>6}{'st':>4}{'D':>6}  {'check':<16}{'D/C':>6}"
           f"{'LC':>6}{'N kN':>9}{'V kN':>8}{'M kNm':>9}"]
-    for x in sorted(r["rows"], key=lambda x: -x["ratio"])[:15]:
+    for x in sorted(r["rows"], key=lambda x: -x["ratio"] / x["limit"])[:15]:
         L.append(f"  {x['line']:<7}{x['member']:>6}{x['j']:>4}{x['D_mm']:>6}  {x['check']:<16}{x['ratio']:6.3f}"
                  f"{x['lc']:>6}{x['N']:9.1f}{x['V']:8.1f}{x['M']:9.1f}")
     v = out.get("verify")
     if v:
         L += ["", f"STAAD VERIFICATION ({v['files']['ULS'].name}, P-Delta)",
-              f"  our IS 800 checks on STAAD forces: max D/C {v['max_ratio']:.3f} -> {'PASS' if v['ok'] else 'FAIL'}",
+              f"  combined verification: {'PASS' if v['ok'] else 'FAIL'}; our max ratio on STAAD forces {v['max_ratio']:.3f}",
               f"  STAAD IS800 LSD CHECK CODE: max ratio {staad_max_text(v)}, "
               f"FAIL members: {v['staad_fail'] or 'none'}"]
         if slender_web(inp):
@@ -1901,7 +1999,7 @@ def peb_triggers(inp: dict, design: dict, r: dict) -> list:
         (kgm2 > lim["kg_m2_max"], f"{kgm2:.1f} kg/m2 > {lim['kg_m2_max']:g}"),
         (r["stiffeners"]["n"] > lim["stiffeners_max"], f"{r['stiffeners']['n']} stiffeners > {lim['stiffeners_max']:g}"),
         (r["lam_cr_gravity"] < lim["lam_cr_min"], f"lambda_cr {r['lam_cr_gravity']:.2f} < {lim['lam_cr_min']:g}"),
-        (not r["ok"], "no feasible PEB design in the catalogue")) if bad]
+        (not r["ok"], "search did not find a feasible PEB design")) if bad]
     return out
 
 
@@ -1912,11 +2010,13 @@ def optimise_both(inp: dict, folder=None, log=print, stop=lambda: False, workers
 
     def run(k):
         st = (starts or {}).get(k)
-        return (optimise_verified(ins[k], Path(folder) / k.upper(), log, stop, start=st) if folder
+        return (optimise_verified(ins[k], Path(folder) / k.upper(), log, stop, start=st, workers=workers) if folder
                 else optimise(ins[k], start=st, log=log, stop=stop, workers=workers))
     log("=== SCHEME 1: tapered welded I-section PEB frame")
     out = dict(inputs=dict(peb=ins["peb"]), peb=run("peb"))
     out["triggers"] = peb_triggers(ins["peb"], out["peb"]["design"], out["peb"]["result"])
+    if folder and not _feasible(out["peb"]):
+        out["triggers"].append("STAAD verification failed or incomplete")
     log("PEB limits crossed: " + ("; ".join(out["triggers"]) or "none"))
     if inp.get("truss", {}).get("compare", "always") == "always" or out["triggers"]:
         for i, k in enumerate(truss_keys(inp)):
@@ -1941,7 +2041,9 @@ def compare_report(both: dict) -> str:
     row("steel kg (kg/m2 plan)", lambda k: f"{C[k]['kg']:.0f} ({C[k]['kg_m2']:.1f})")
     row("plate / tube / angle kg", lambda k: f"{C[k]['plate_kg']:.0f}/{C[k]['tube_kg']:.0f}/{C[k]['angle_kg']:.0f}")
     row("stiffeners / truss joints", lambda k: f"{C[k]['stiffeners']} / {C[k]['joints']}")
-    row("max D/C (feasible)", lambda k: f"{R[k]['max_ratio']:.3f} ({'yes' if R[k]['ok'] else 'NO'})")
+    row("internal max (feasible)", lambda k: f"{R[k]['max_ratio']:.3f} ({'yes' if _feasible(both[k]) else 'NO'})")
+    row("STAAD verification", lambda k: ("PASS" if both[k]["verify"]["ok"] else "FAIL") if both[k].get("verify")
+        else "INCOMPLETE" if both[k].get("verification_required") else "not run")
     row("lambda_cr gravity", lambda k: f"{R[k]['lam_cr_gravity']:.2f}")
     row("paint area m2", lambda k: f"{C[k]['area_m2']:.0f}")
     for part in ("material", "fabrication", "erection", "painting"):
@@ -1949,13 +2051,16 @@ def compare_report(both: dict) -> str:
     row("TOTAL Rs", lambda k: f"{C[k]['total']:,.0f}")
     row("Rs per m2 plan", lambda k: f"{C[k]['per_m2']:,.0f}")
     L.append(f"  PEB limits crossed: {'; '.join(both['triggers']) or 'none'}")
-    ok = sorted((k for k in ks if R[k]["ok"]), key=lambda k: C[k]["total"])
+    ok = sorted((k for k in ks if _feasible(both[k])), key=lambda k: C[k]["total"])
     if len(ok) >= 2:
         a, b = ok[0], ok[1]
-        L.append(f"  -> {name[a]} is cheapest: Rs {C[b]['total'] - C[a]['total']:,.0f} per frame "
-                 f"({100 * (C[b]['total'] / C[a]['total'] - 1):.1f} %) below {name[b]} at these rates")
+        saving = C[b]["total"] - C[a]["total"]
+        pct = f" ({100 * saving / C[b]['total']:.1f} %)" if C[b]["total"] > 0 else ""
+        L.append(f"  -> {name[a]} is cheapest: Rs {saving:,.0f} per frame{pct} below {name[b]} at these rates")
     elif ok:
         L.append(f"  -> only {name[ok[0]]} found a feasible design")
+    else:
+        L.append("  -> no feasible design found")
     if any(C[k]["gusset_kg"] for k in ks):
         L.append(f"  angle truss steel includes gussets: {', '.join(f'{C[k]['gusset_kg']:.0f} kg' for k in ks if C[k]['gusset_kg'])}")
     return "\n".join(L)

@@ -144,16 +144,18 @@ class Truss:
 
 
 def crane_reactions(cr: Crane, span: float, bay: float) -> Dict[str, float]:
-    """Per-frame bracket loads (kN). Wheels of one end carriage placed at the column and at the wheel base on
-    one side: reaction influence il = sum(1 - i w / bay). Impact on the max wheel loads only (6.3(a));
-    surge shared by the wheels on one rail (6.3(c)); G = gantry dead load per bracket."""
+    """Interior bracket loads (kN). Equal wheel pitch, simply supported adjacent bays:
+    centre a middle wheel on the support to maximise the triangular influence sum.
+    Impact on maximum loads only; surge shared by wheels on one rail."""
     Lc, nw = span - 2 * cr.e, cr.wheels_per_rail
+    if not isinstance(nw, int) or nw < 1 or not (bay > 0 and cr.wheel_base > 0):
+        raise ValueError("positive integer wheel count, wheel pitch and bay required")
     lift = cr.crab + cr.capacity
     if not 0 < cr.a_min < Lc / 2:
         raise ValueError(f"crane a_min {cr.a_min} m must be between 0 and half the rail gauge {Lc / 2:.2f} m")
     pmax = cr.bridge / (2 * nw) + lift * (Lc - cr.a_min) / Lc / nw
     pmin = cr.bridge / (2 * nw) + lift * cr.a_min / Lc / nw
-    il = sum(max(0.0, 1 - i * cr.wheel_base / bay) for i in range(nw))
+    il = sum(max(0.0, 1 - abs(i - nw // 2) * cr.wheel_base / bay) for i in range(nw))
     return dict(Lc=Lc, Pmax=pmax, Pmin=pmin, il=il, Rmax=pmax * (1 + cr.impact) * il, Rmin=pmin * il,
                 H=cr.surge * lift / nw * il, G=cr.gantry * bay)
 
@@ -1027,7 +1029,8 @@ class LinearFrame2D:
         f = np.array([-qx * L / 2, -qy * L / 2, -qy * L ** 2 / 12, -qx * L / 2, -qy * L / 2, qy * L ** 2 / 12])
         return self._condense(e["k0"], f, e["r"])[1]
 
-    def solve(self, combo: Dict[int, float]):
+    def assemble_loads(self, combo: Dict[int, float]):
+        """Global nodal loads and local fixed-end forces, before solving for displacements."""
         mdl, F = self.mdl, np.zeros(self.ndof)
         fef = {e["m"]["id"]: np.zeros(6) for e in self.el}
         emap = {e["m"]["id"]: e for e in self.el}
@@ -1050,6 +1053,11 @@ class LinearFrame2D:
                     fe = self._fef(e, fac * (gx * xx + gy * xy), fac * (gx * yx + gy * yy))
                     fef[it[1]] += fe
                     F[e["idx"]] -= e["T"].T @ fe
+        return F, fef
+
+    def solve(self, combo: Dict[int, float]):
+        mdl = self.mdl
+        F, fef = self.assemble_loads(combo)
         u = np.zeros(self.ndof)
         if getattr(self, "solver", None):              # factorised once by the caller (banded Cholesky)
             u[self.free] = self.solver(F[self.free])
