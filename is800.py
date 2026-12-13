@@ -34,14 +34,14 @@ Tension field (tension_field=True, stiffened panels with c/d >= 1): 8.4.2.2(b)
     double-stiffener form (b); the single-stiffener form (a) (width / thickness <= flange) is not implemented.
 Shear area of WELDED I-sections: Av = d tw (8.4.1.1).
 Concentrated loads through a flange (purlins): web_point_load() - 8.7.4 bearing and 8.7.3.1 web buckling.
-  ponytail: flange-only member checks reuse 7.1.2 / 8.2.2 with flange area and flange plastic moment
-  (full-section r, Mcr, Iw); interpretation of 8.2.1.1(a) for members - verify against your practice.
+  7.3.2: gross area for overall buckling of hole-free Class 1-3 sections; Class 4 flange model
+  retains reduced area (full-section r, Mcr, Iw). Local 8.2.1.1(a) still checks both flange forces.
 
 ponytail: deliberate conservative simplifications, each with its upgrade path
   - Without slender_web, Class 4 sections are rejected via the 'cls' ratio. Slender FLANGES are always
     rejected (8.2.1.1 needs plastic/compact/semi-compact flanges).
   - Flange outstand b = bf/2 (not (bf - tw)/2).  Class 3 uses min(Ze_in, Ze_out).
-  - Cmz = 1.0 and KLT = 1.0 in 9.3.2.2 (both upper bounds).  Upgrade: Table 18 from the M diagram.
+  - Table 18: sway columns Cmz = 0.9, otherwise 1. Uniform moment envelope for CmLT.
   - Mcr uses the doubly-symmetric formula with the station's own Iy, It, Iw (mono-symmetry and taper ignored).
 """
 from __future__ import annotations
@@ -159,7 +159,7 @@ def flange_only_depth(p: Plates, fy: float) -> float:
 
 
 def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: float, L_z: float,
-               slender_web: bool = False, c=None, tension_field: bool = False) -> dict:
+               slender_web: bool = False, c=None, tension_field: bool = False, *, sway=False) -> dict:
     """L_in / L_out: LTB lengths when the inner / outer flange is in compression (restraint spacing).
     L_y: out-of-plane flexural buckling length; L_z: in-plane (non-sway system) length.
     c: transverse stiffener spacing (m), None = stiffeners at supports only.
@@ -191,10 +191,14 @@ def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: f
               (1 - 0.8 * (lw - 0.8)) * f / math.sqrt(3) if lw < 1.2 else f / (math.sqrt(3) * lw ** 2))
     Vd = min(Vpl, d * p.tw * tb) / GM0                          # 8.4.2.2(a) simple post-critical
 
-    def ltb(L, bb_Zp):                           # 8.2.2: Md = beta_b Zp chi_LT fy / gm0
-        Mcr = math.sqrt(math.pi ** 2 * E_STEEL * Iy / L ** 2 *
-                        (G_STEEL * s["It"] + math.pi ** 2 * E_STEEL * s["Iw"] / L ** 2))
-        lam = math.sqrt(bb_Zp * f / Mcr)
+    def mcr(L):
+        a = math.pi ** 2 * E_STEEL / L ** 2
+        return math.sqrt(a * Iy * (G_STEEL * s["It"] + a * s["Iw"]))
+
+    critical = {"inner": mcr(L_in), "outer": mcr(L_out)}
+
+    def ltb(side, bb_Zp):                       # 8.2.2: Md = beta_b Zp chi_LT fy / gm0
+        lam = math.sqrt(bb_Zp * f / critical[side])
         return (1.0 if lam <= 0.4 else chi(lam, ALPHA_LT)) * bb_Zp * f / GM0
 
     Ze = min(s["Ze_in"], s["Ze_out"])
@@ -205,7 +209,8 @@ def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: f
              tf=bool(tension_field and c is not None and c >= d and tb < f / math.sqrt(3)),   # 8.4.2.2(b): c/d >= 1
              bf_in=p.bf_in, tf_in=p.tf_in, bf_out=p.bf_out, tf_out=p.tf_out, Af_in=Af_in, Af_out=Af_out, hf=hf,
              flange_in=p.bf_in / 2 / p.tf_in, flange_out=p.bf_out / 2 / p.tf_out,
-             ltb={cls: dict(inner=ltb(L_in, bz), outer=ltb(L_out, bz))
+             mcr=critical, cmz=0.9 if sway else 1.0,
+             ltb={cls: {side: ltb(side, bz) for side in critical}
                   for cls, bz in (("plastic", s["Zp"]), ("elastic", Ze))})
     cap["flanges_only"] = D > flange_only_depth(p, fy)
     if cap["flanges_only"] or slender_web:
@@ -217,8 +222,8 @@ def capacities(D: float, p: Plates, fy: float, L_in: float, L_out: float, L_y: f
         Zb = min(Zf, 1.2 * Zef) if max(cap["flange_in"], cap["flange_out"]) <= 9.4 * eps else Zef
         cap.update(web86=web_limit_86(d, c, eps, eps), Md_f=Zb * f / GM0, Md_fe=Zef * f / GM0,
                    Pdz_f=pd(L_z, rz, CURVE_Z, Af)[0], Pdy_f=pd(L_y, ry, CURVE_Y, Af)[0],
-                   ltb_f=dict(inner=ltb(L_in, Zb), outer=ltb(L_out, Zb)),
-                   ltb_fe=dict(inner=ltb(L_in, Zef), outer=ltb(L_out, Zef)))
+                   ltb_f={side: ltb(side, Zb) for side in critical},
+                   ltb_fe={side: ltb(side, Zef) for side in critical})
     return cap
 
 
@@ -251,6 +256,24 @@ def shear_capacity(c: dict, N: float, M: float) -> float:
     return max(c["Vd"], v_tf(c, N, M) / GM0) if c["tf"] else c["Vd"]
 
 
+def _interaction(c, P, mr, nominal, critical, reduced=False):
+    """9.3.2.2, My = 0. nominal = beta_b Zp fy (kNm), not the reduced design moment.
+    CmLT = 1 bounds the uniform-load cases without assuming braces at mesh nodes.
+    P is compression only. Use the same equations in scalar and batch searches.
+    """
+    if isinstance(reduced, np.ndarray):
+        ny = P / np.where(reduced, c["Pdy_f"], c["Pdy"])
+        nz = P / np.where(reduced, c["Pdz_f"], c["Pdz"])
+    else:
+        ny = P / c["Pdy_f" if reduced else "Pdy"]
+        nz = P / c["Pdz_f" if reduced else "Pdz"]
+    ratio = nominal / critical
+    lam = np.sqrt(np.minimum(1.0, ratio)) if isinstance(ratio, np.ndarray) else math.sqrt(min(1.0, ratio))
+    klt = 1 - 0.1 * lam * ny / (1.0 - 0.25)
+    kz = 1 + min(c["lam_z"] - 0.2, 0.8) * nz
+    return dict(bending=mr, buckling_y=ny + klt * mr, buckling_z=nz + kz * c["cmz"] * mr)
+
+
 def ratios(c: dict, N: float, V: float, M: float) -> dict:
     """Demand/capacity ratios at one station for one load combination."""
     eps, f = c["eps"], c["f"]
@@ -269,16 +292,14 @@ def ratios(c: dict, N: float, V: float, M: float) -> dict:
     if plastic and V > 0.6 * Vd:                            # 9.2.2(a); (b) keeps Ze for semi-compact
         beta = (2 * min(V / Vd, 1.0) - 1) ** 2
         Md -= beta * max(Md - c["Mfd"], 0.0)
-    Mltb = min(c["ltb"]["plastic" if plastic else "elastic"]["inner" if M >= 0 else "outer"], Md)
-    P = max(N, 0.0)
-    nz = P / c["Pdz"]
-    Kz = min(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
+    side = "inner" if M >= 0 else "outer"
+    Mltb = min(c["ltb"]["plastic" if plastic else "elastic"][side], Md)
+    nominal = (c["Zp"] if plastic else c["Ze"]) * f
     return dict(
         cls=slender,                                        # > 1 means Class 4 (rejected)
         shear=V / Vd,
         section=abs(N) / c["Nd"] + Ma / Md,                 # 9.3.1 linear interaction
-        buckling_y=P / c["Pdy"] + Ma / Mltb,                # 9.3.2.2 (a), KLT = 1
-        buckling_z=nz + Kz * Ma / Mltb)                     # 9.3.2.2 (b), Cmz = 1
+        **_interaction(c, max(N, 0.0), Ma / Mltb, nominal, c["mcr"][side]))
 
 
 def ratios_v(c: dict, N, V, M) -> dict:
@@ -302,10 +323,10 @@ def ratios_v(c: dict, N, V, M) -> dict:
     lt = c["ltb"]
     Mltb = np.minimum(np.where(plastic, np.where(pos, lt["plastic"]["inner"], lt["plastic"]["outer"]),
                                np.where(pos, lt["elastic"]["inner"], lt["elastic"]["outer"])), Md)
-    nz = P / c["Pdz"]
-    Kz = np.minimum(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
-    out = dict(cls=slender, shear=Va / Vd, section=np.abs(N) / c["Nd"] + Ma / Md, buckling_y=P / c["Pdy"] + Ma / Mltb,
-               buckling_z=nz + Kz * Ma / Mltb)
+    critical = np.where(pos, c["mcr"]["inner"], c["mcr"]["outer"])
+    nominal = np.where(plastic, c["Zp"], c["Ze"]) * f
+    out = dict(cls=slender, shear=Va / Vd, section=np.abs(N) / c["Nd"] + Ma / Md,
+               **_interaction(c, P, Ma / Mltb, nominal, critical))
     if c["flanges_only"] or c["slender_web"]:
         fl = c["flanges_only"] | (web > 1)
         if fl.any():
@@ -319,13 +340,12 @@ def ratios_v(c: dict, N, V, M) -> dict:
             lt_f, lt_fe = c["ltb_f"], c["ltb_fe"]
             Ml = np.minimum(Mf, np.where(elastic, np.where(pos, lt_fe["inner"], lt_fe["outer"]),
                                          np.where(pos, lt_f["inner"], lt_f["outer"])))
-            nzf = P / c["Pdz_f"]
-            Kzf = np.minimum(1 + (c["lam_z"] - 0.2) * nzf, 1 + 0.8 * nzf)
+            reduced = (web > 1) | (max(c["flange_in"], c["flange_out"]) > 13.6 * eps)
             cls = np.maximum(c["d"] / c["tw"] / c["web86"], flange / (13.6 * eps))
             section = np.maximum(np.abs(Fc) / (Ac * fd), np.abs(Ft) / (At * fd))
             alt = dict(cls=cls if c["slender_web"] else np.maximum(cls, web), shear=Va / Vd,
                        section=np.maximum(section, np.abs(N) / ((Ac + At) * fd) + Ma / Mf),
-                       buckling_y=P / c["Pdy_f"] + Ma / Ml, buckling_z=nzf + Kzf * Ma / Ml)
+                       **_interaction(c, P, Ma / Ml, Mf * GM0, critical, reduced))
             out = {k: np.where(fl, alt[k], out[k]) for k in out}
     return out
 
@@ -474,14 +494,13 @@ def _flanges_only(c: dict, N: float, V: float, M: float, flange: float, web: flo
     Mf = c["Md_fe"] if elastic else c["Md_f"]
     lt = c["ltb_fe"] if elastic else c["ltb_f"]
     Mltb = min(lt["inner" if comp_in else "outer"], Mf)
-    nz = P / c["Pdz_f"]
-    Kz = min(1 + (c["lam_z"] - 0.2) * nz, 1 + 0.8 * nz)
+    reduced = web > 1 or max(c["flange_in"], c["flange_out"]) > 13.6 * eps
+    critical = c["mcr"]["inner" if comp_in else "outer"]
     return dict(
         cls=max(c["d"] / c["tw"] / c["web86"], flange / (13.6 * eps), 0.0 if c["slender_web"] else web),
         shear=abs(V) / shear_capacity(c, N, M),
         section=max(abs(Fc) / (Ac * fd), abs(Ft) / (At * fd), abs(N) / ((Ac + At) * fd) + Ma / Mf),
-        buckling_y=P / c["Pdy_f"] + Ma / Mltb,
-        buckling_z=nz + Kz * Ma / Mltb)
+        **_interaction(c, P, Ma / Mltb, Mf * GM0, critical, reduced))
 
 
 if __name__ == "__main__":
@@ -521,7 +540,22 @@ if __name__ == "__main__":
     pair_ze = 2 * .175 * .012 * (.269**2 + .012**2 / 12) / .275
     pair = ratios(semi_web, 88.96, -34.96, 210.76)
     assert math.isclose(pair["section"], (88.96 / .0042 + 210.76 / pair_ze) * 1.1 / 345e3)
-    assert pair["buckling_y"] > 1
+    assert math.isclose(pair["bending"], 210.76 / semi_web["ltb_fe"]["inner"])
+    # T1 10004 LC 1002: 7.3.2 gross area for overall buckling, flanges for local stress.
+    col = capacities(.5, Plates(.006, .2, .01, .2, .01), 345, 3, 1.5, 3, 6, sway=True)
+    result = ratios(col, 89.198, -32.56, 196.362)
+    assert math.isclose(col["Pdy"], 1293.48, abs_tol=.005)
+    assert math.isclose(col["mcr"]["inner"], 742.59, abs_tol=.005)
+    ny, nz, mr = 89.198 / 1293.48, 89.198 / 2012.91, 196.362 / 224.250
+    assert math.isclose(result["buckling_y"], ny + (1 - .1 * .668023 * ny / .75) * mr, abs_tol=1e-6)
+    assert math.isclose(result["buckling_z"], nz + (1 + .182792 * nz) * .9 * mr, abs_tol=1e-6)
+    assert math.isclose(result["buckling_y"], .939, abs_tol=.0005)  # STAAD TRACK 2
+    assert math.isclose(result["section"], (89.198 / .004 + 196.362 / .000960533333) * 1.1 / 345e3, abs_tol=1e-8)
+    assert ratios(col, -10, 0, 196.362)["buckling_y"] == result["bending"]
+    # Both bounds bind: lambdaLT > 1 and lambda_z > 1.
+    assert _interaction(dict(col, lam_z=2), col["Pdy"] / 2, .75, 4, 1)["buckling_y"] == 1.2
+    assert math.isclose(_interaction(dict(col, lam_z=2), col["Pdz"] / 2, .75, 4, 1)["buckling_z"],
+                        .5 + 1.4 * .9 * .75)
     # long unrestrained inner flange -> LTB reduces capacity; axial adds
     c2 = capacities(0.6, p, 250.0, 6.0, 1.5, 6.0, 12.0)
     assert c2["ltb_f"]["inner"] < c2["ltb_f"]["outer"] < Md + 1e-9
@@ -538,6 +572,7 @@ if __name__ == "__main__":
     rs = ratios(cs, 0.0, 0.0, Mf)
     assert rs["cls"] < 1 and abs(rs["section"] - 1) < 1e-9 and abs(rs["buckling_y"] - 1) < 1e-9, rs
     rs2 = ratios(cs, 200.0, 0.0, 0.5 * Mf)                         # axial shared by flanges by area
+    assert math.isclose(ratios(cs, 200, 0, 0)["buckling_y"], 200 / cs["Pdy_f"])
     assert abs(rs2["section"] - (100 / (0.25 * 0.014 * 250e3 / 1.1) + 0.5)) < 1e-9, rs2
     d_lim = min(200, 345)                                          # 8.6.1: d/tw limit at fy 250
     thin = Plates(0.972 / (d_lim + 5), 0.25, 0.014, 0.25, 0.014)   # just past the 8.6.1.1 limit
@@ -619,7 +654,7 @@ if __name__ == "__main__":
     for cv in (capacities(0.9, thin, 345.0, 1.5, 3.0, 1.5, 6.0),
                capacities(0.9, thin, 345.0, 1.5, 3.0, 1.5, 6.0, slender_web=True),
                capacities(0.9, thin, 345.0, 1.5, 3.0, 1.5, 6.0, slender_web=True, c=1.0, tension_field=True),
-               at, over, knee, column, semi_web, ct, cda):
+               at, over, knee, column, semi_web, col, ct, cda):
         sc = ratios if "ltb" in cv else angle_ratios if "Zp" not in cv else tube_ratios
         vf = ratios_v if "ltb" in cv else angle_ratios_v if "Zp" not in cv else tube_ratios_v
         rv = vf(cv, Nv, Vv, Mv)

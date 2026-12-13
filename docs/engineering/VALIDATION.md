@@ -92,6 +92,57 @@ enumeration still gave 14 feasible designs and the same 1472.595 kg optimum. A s
 120-interval sweep per member reproduced the final governing ratios with both sets of forces;
 it shares the capacity model and is not an independent stability solution.
 
+## Member interaction and search revalidation | 2026-12-13
+
+Supersedes the above tapered results for the current engine. See
+[assumptions and independent target](ENGINEERING_DECISIONS.md). At the previous T1
+10004 deep end, LC 1002, use 89.198 kN and 196.362 kNm from TRACK 2. Gross Pdy =
+1293.480 kN, not 752.023 kN. With the uniform CmLT bound, KLT = 0.99386 and
+Md = 224.250 kNm. Equation (i) gives 0.939220 versus STAAD 0.939 (previously
+0.99424 using rounded forces). Equation (ii) gives 0.83877 versus 0.833.
+The former convenience maximum includes drift and class, not just steel strength.
+
+Run `python validate_portals.py NEW_FOLDER` with STAAD.Pro 2026. Single pinned spans,
+6 m eaves, 1:10 slope, 7.5 m tributary bay, 345 MPa steel, no crane, no Class 4,
+no tension field. LL on plan and SDL on slope in kPa, plus self weight, collateral
+0.10 kPa and wall 0.10 kPa. Vb in m/s. P15 repeats T1 wind (+X, Cpi +0.2);
+others include both transverse directions and Cpi +/-0.2, notional loads and uplift.
+Illustrative Cpe only. P12 has five panels per slope and retains two taper zones.
+The other spans use six. One worker. ULS PDELTA and separate linear SLS.
+
+| Span m | LL / SDL | Vb | ULS | kg | Internal steel | On STAAD forces | STAAD steel | SLS on STAAD | End M diff | Passed |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 12 | 1.50 / 0.25 | 33 | 18 | 1081.506 | 0.987097 | 0.994045 | 0.995 | 0.4260 | 0.803% | 18/18 |
+| 15 | 0.75 / 0.15 | 44 | 6 | 1125.501 | 0.992705 | 0.986416 | 0.985 | 0.9823 | 0.345% | 20/20 |
+| 18 | 0.75 / 0.15 | 50 | 18 | 1467.160 | 0.993051 | 0.994650 | 0.995 | 0.9834 | 0.244% | 22/22 |
+| 24 | 1.00 / 0.30 | 39 | 18 | 2843.809 | 0.996435 | 0.998292 | 0.985 | 0.5923 | 0.203% | 26/26 |
+
+All five automated suites passed, including the original rejected control and the
+32-design restricted search (14 feasible, same 1472.595 kg minimum). Both ULS and SLS
+inputs matched on byte-for-byte replay. No selected run had a divergence warning.
+Sampling 120 intervals per sub-member with both sets of forces reproduced the peaks;
+this checks station coverage, not an independent capacity model. In span order,
+12/13/15/17 distinct lighter single-step candidates were tested. Only one passed
+internally: P12 at 1075.1 kg. Its fresh STAAD verification failed four members
+(peak 1.006); retain 1081.506 kg. P18 initially passed STAAD at 0.996 but reached
+1.002 internally on STAAD forces and required a retry. P15's alternate width reduced
+the cold-start 1211.7 kg to 1125.5 kg, 2.83% below the prior verified 1158.296 kg.
+
+**Residuals requiring review.** Frame peak differences are not member tolerances.
+Largest absolute member envelope differences in span order: 0.218, 0.151, 0.137, 0.139.
+
+- P12 rafter 20005: local flange check 0.879 vs 0.661 overall in STAAD. At its
+  reported station TRACK 2 lists Ze = 557.084 cm3 but Md = 229.448 kNm. The
+  printed flange modulus times 345/1.1 gives only 174.72 kNm. Do not increase
+  resistance to reproduce that output. Confirm the supported branch with Bentley.
+- P15 20003: wind reversal LC 1006, STAAD section 0.969 (24.60 kN tension,
+  51.90 kNm, Md 55.031 kNm at LX 2.512 m). Internal outer flange LX 1.256 m;
+  internal compression interaction LC 1002 controls at 0.818, STAAD equation (i)
+  gives 0.817. One LX cannot resolve both signs. Check actual restraint details.
+- P24: internal rafter 20002 equation (ii) 0.9983, STAAD 0.974 for this member;
+  STAAD peak is a column. STAAD prints CMZ 0.9, whereas rafters use 1 internally.
+  Do not assume sway reduction on every member. The results are close to limits.
+
 ## Limits
 
 No global optimality or comprehensive code compliance claim. Verify interior extrema between

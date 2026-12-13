@@ -64,6 +64,22 @@ Gross geometry and flange-only resistance are distinct. Table 2 semi-compact sec
 elastic rather than plastic flange-pair resistance. The report's web column distinguishes
 `shear` (flange-only resistance) from `gross` (whole section).
 
+**Comparing utilisation.** Compare the report's welded I strength on STAAD forces to
+CHECK CODE, not the all-constraints peak (also includes deflection, drift, classification
+and taper). Local flange resistance does not replace the gross compression area for
+overall buckling of hole-free Classes 1-3 (7.3.2). The 9.3.2.2 check includes KLT, with
+CmLT = 1 as a conservative uniform moment assumption. Cmz = 0.9 for assumed sway
+columns and 1 otherwise. Check actual restraint and mode. The two envelope columns
+can differ by governing load, method and station. The export uses one LX per member
+from the highest bending/buckling utilisation; the solver switches by moment sign.
+Fly braces are counted from support to ridge, not from left to right on both slopes.
+
+For a local STAAD.Pro installation run `python validate_portals.py NEW_FOLDER` to repeat
+the four illustrative cases in [validation](docs/engineering/VALIDATION.md). This starts
+live analyses, not a mock. Use the selected report and member CSV, not intermediate
+retry files. The default PEB search also tries a wider exterior column flange followed
+by a new trim when widths are linked. This is a heuristic, not a global optimum.
+
 Checks include ends, taper midpoint, the flange-only side of the threshold and internal peaks
 of a quadratic moment interpolation under uniform line loads. The interpolation uses P-Delta
 end actions, not an exact second-order solution inside each segment. Check actual bracing

@@ -286,7 +286,7 @@ class App(tk.Tk):
             out["inputs"][k], out[k] = ins, dict(design=design, result=r)
         out["cost"] = {k: opt.installed_cost(out["inputs"][k], out[k]["result"]) for k in keys}
         self._show(out)
-        self.status.set("Seed: " + ", ".join(f"{k} {out[k]['result']['weight']:.0f} kg D/C {out[k]['result']['max_ratio']:.3f}"
+        self.status.set("Seed: " + ", ".join(f"{k} {out[k]['result']['weight']:.0f} kg peak {out[k]['result']['max_ratio']:.3f}"
                                             for k in keys))
 
     def run(self, verify: bool):
@@ -395,9 +395,9 @@ class App(tk.Tk):
             ax.plot([it["x"] - nx * h, it["x"] + nx * h], [it["y"] - ny * h, it["y"] + ny * h], color="#1f4e79", lw=0.8)
         ax.set_aspect("equal")
         ax.autoscale_view()
-        ax.set_title(f"{prefix}{r['weight']:.0f} kg  |  max D/C {r['max_ratio']:.3f}  |  lambda_cr (gravity) "
+        ax.set_title(f"{prefix}{r['weight']:.0f} kg  |  all constraints {r['max_ratio']:.3f}  |  lambda_cr (gravity) "
                      f"{r['lam_cr_gravity']:.2f}   (true-scale depth, knot depths in mm)", fontsize=9, pad=18)
-        self.fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, fraction=0.02, shrink=0.6, label="D/C")
+        self.fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, fraction=0.02, shrink=0.6, label="Member constraints")
 
 
 def selftest(path: Path) -> bool:

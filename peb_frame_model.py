@@ -379,10 +379,11 @@ class FrameModel:
         raise ValueError(f"unsupported piece kind {pc['kind']}")
 
     @staticmethod
-    def _snap(profile: Profile, fr: List[float], name: str, warn: List[str]) -> List[Tuple[int, float]]:
+    def _snap(profile: Profile, fr: List[float], name: str, warn: List[str], reverse=False) -> List[Tuple[int, float]]:
         out = []
         for s, d in profile.knots:
-            j = min(range(len(fr)), key=lambda i: abs(fr[i] - s))
+            # Resolve half-panel ties toward the same physical support on mirrored slopes.
+            j = min(range(len(fr)), key=lambda i: (round(abs(fr[i] - s), 12), -i if reverse else i))
             out.append((j, d))
             if abs(fr[j] - s) > 1e-6:
                 warn.append(f"{name}: knot s={s:.3f} snapped to station {j} (s={fr[j]:.3f})")
@@ -419,7 +420,7 @@ class FrameModel:
         if cut is not None:
             fr = [f for f in fr if f <= cut + 1e-9 or f >= 1 - 1e-9]
         n = len(fr) - 1
-        knots = self._snap(profile, fr, name, self.warnings)
+        knots = self._snap(profile, fr, name, self.warnings, reverse=kind == "R-S")
         (x0, y0), (x1, y1) = p0, p1
         L = math.hypot(x1 - x0, y1 - y0)
         stations = []

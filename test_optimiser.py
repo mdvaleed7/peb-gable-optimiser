@@ -54,6 +54,17 @@ S["wind"]["cases"] = [dict(label="+X", walls=[0.7, -0.3], roof=[-0.9, -0.4])]
 S["wind"]["cpi"] = [0.2]
 S["templates"]["raf_ext"] = dict(knots=[0, 0.5, 1], D=[700, 450, 450], plates=[[8, 250, 14], [6, 200, 10]])
 S["templates"]["col_ext"] = dict(knots=[0, 1], D=[400, 700], plates=[[8, 250, 14]])
+# Five panels per slope: the 0.5 knot is a tie, and the short brace bay is at the ridge.
+odd = dict(S, spans=[12.])
+portal = FrameModel(o.frame_input(odd, S["templates"]))
+lengths = o.restraint_lengths(portal, 2)
+for line, knot in (("R0", 2), ("R1", 3)):
+    slope = portal.line_by_name(line)
+    assert slope["knots"][1]["j"] == knot
+    members = slope["members"] if line == "R0" else slope["members"][::-1]
+    np.testing.assert_allclose([lengths[m][0] for m in members], np.array([2, 2, 2, 2, 1]) * math.hypot(6, .6) / 5)
+np.testing.assert_allclose([s["D"] for s in portal.line_by_name("R0")["stations"]],
+                           [s["D"] for s in portal.line_by_name("R1")["stations"][::-1]])
 # Interior moment under UDL: wL^2/8 = 20 kNm. The same physical depth
 # transition is at grid fractions 0.30 and 0.70 on opposite orientations.
 for reverse in (False, True):
@@ -82,6 +93,21 @@ assert not bad["ok"] and expected <= {x["member"] for x in bad["rows"] if x["rat
 with patch.object(o, "VEC_MIN", 0):
     vec = o.evaluate(S, old)
 assert math.isclose(vec["viol"], bad["viol"]) and math.isclose(vec["max_ratio"], bad["max_ratio"])
+assert vec["welded_lx"] == bad["welded_lx"]
+for mid, (value, name, lc, j) in bad["welded_strength"].items():
+    batch = vec["welded_strength"][mid]
+    assert math.isclose(value, batch[0]) and (name, lc, j) == batch[1:]
+
+# The plot/constraint maximum is not a steel utilisation. Reference T1, prior verified design.
+reference = dict(col_ext=dict(knots=[0, 1], D=[200, 500], plates=[[6, 200, 10]]),
+                 raf_ext=dict(knots=old["raf_ext"]["knots"], D=[700, 400, 400, 400, 400, 450, 450],
+                              plates=[[8, 150, 10]] * 2 + [[4, 150, 8]] * 2 + [[5, 150, 8]] * 2))
+ref = o.evaluate(S, reference)
+assert ref["ok"] and ref["max_ratio"] > .99
+assert abs(ref["welded_strength"][10004][0] - .939) < .003
+assert ref["welded_strength"][10004][1:3] == ("buckling_y", 1002)
+assert ref["welded_lx"][10004] == 3.0
+assert "Welded I strength on internal forces" in o.report(S, dict(result=ref, design=reference))
 
 start = o.evaluate(S, {t: S["templates"][t] for t in o.active_templates(S)})
 out = o.optimise(S, log=lambda s: None, shake_passes=0, workers=1)
@@ -106,8 +132,17 @@ second = dict(out, result=dict(res, ok=False, viol=0.1, cost=0))
 moved = dict(out["design"], raf_ext=dict(knots=[0, 1]))
 with patch.object(o, "to_six", side_effect=[out["design"], moved]), patch.object(o, "_log_knots"), \
         patch.object(o, "_search", side_effect=[first, second]):
-    chosen = o.optimise(S, log=lambda s: None)
+    chosen = o.optimise(S, log=lambda s: None, shake_passes=0)
 assert chosen["result"]["ok"] and chosen["evals"] == 2 * out["evals"]
+
+# A wider flange can give a better trim, but a failed restart cannot replace a pass.
+for ok in (True, False):
+    alternative = dict(out, result=dict(res, ok=ok, cost=res["cost"] - 1))
+    with patch.object(o, "to_six", return_value=out["design"]), patch.object(o, "_search",
+            side_effect=[dict(out), alternative]) as searches:
+        candidate = o.optimise(S, log=lambda s: None)
+    assert (candidate is alternative) == ok
+    assert searches.call_args.args[1]["col_ext"]["plates"][0][1] > out["design"]["col_ext"]["plates"][0][1]
 
 # Enumerate without the optimiser's encode/decode, linking or search logic.
 small = dict(S, options=dict(rafter_six_sections=False))
@@ -395,6 +430,10 @@ with tempfile.TemporaryDirectory() as td, patch.object(o, "optimise", search), \
         patch.object(o, "staad_verify", side_effect=[failed, passed]):
     retry = o.optimise_verified(small, td, log=lambda _: None, rounds=2)
 assert np.allclose(targets, [1, .995 / 1.349]) and len(targets) == 2 and o._feasible(retry)
+with tempfile.TemporaryDirectory() as td, patch.object(o, "optimise", search), \
+        patch.object(o, "staad_verify", side_effect=[dict(failed, staad_max=1.), passed]):
+    retry = o.optimise_verified(small, td, log=lambda _: None, rounds=2)
+assert np.allclose(targets[-2:], [1, .995]) and o._feasible(retry)
 
 # Final trim may replace a verified retry only with fresh passing STAAD results.
 for final in (passed, failed, RuntimeError("incomplete")):

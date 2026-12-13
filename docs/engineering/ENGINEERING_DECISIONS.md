@@ -45,3 +45,38 @@ retain the elastic limit for allowed Class 4 webs. KLT = Cmz = 1, flange area fo
 resistance and gross radii and torsional properties remain station approximations.
 Use the [STAAD batch mode](https://docs.bentley.com/LiveContent/web/STAAD.Pro%20Help-v19/en/GUID-41FC0DB5-7C33-4B7E-95F1-2B7FD70F24EC.html)
 and reject incomplete analysis output. Any lighter post-retry trim needs fresh verification.
+
+## Overall member interaction | 2026-12-13 | review hold
+
+India, IS 800:2007 including Amendment 1 (Jan 2012), 7.1.2, 7.3.2, 8.2.1.1(a),
+9.3.2.2 and Table 18. Benchmark before changes: saved T1 TRACK 2, 10004, LC 1002
+at 0 m, 500 x 6 web section with two 200 x 10 flanges (mm), fy 345 MPa,
+LY/LX = 3 m, LZ = 6 m. A = 6880 mm2, Iy = 13341973.33 mm4, curve c:
+Pdy = 1293.48 kN at the critical end (not the 1246 kN from the opposite end).
+STAAD inputs to equation (i): 89.198/1293.48 + 0.9929 x 196.362/224.055
+= 0.93914; previously 0.99424. Independent mechanical target with rectangular
+flanges: Ze = 960533.33 mm3, Mcr = 742.590 kNm, lambdaLT = 0.66802.
+
+Separate flange-only local resistance from overall buckling. Gross axial area
+only for hole-free Class 1-3 sections; keep the reduced model for Class 4.
+Use the uniform-moment bound CmLT = 1 for the portal UDL envelope, not an
+inferred gradient over one mesh element. Use sway Cmz = 0.9 for portal columns,
+retain 1 for rafters. No tension relief. Keep standalone bending and both
+interaction equations. Verify mode, actual bracing and effective lengths before use.
+No calibration to a STAAD ratio or approval of the design.
+[Code text](https://www.bnec.ac.in/assets/images/civil/Civildatabooks/IS.800.2007.pdf#page=85).
+
+The interaction assumptions here supersede the earlier KLT = 1 / flange axial area
+approximation for Classes 1-3. See also [amended Table 18](https://www.bnec.ac.in/assets/images/civil/Civildatabooks/IS.800.2007.pdf#page=13).
+The local flange check, separate shear check and Class 4 restrictions remain active.
+Treat purlins, fly braces and girts as effective restraints only for these illustrations.
+For five panels and fly_every = 2 the brace bays must be 2, 2, 1 from either eave;
+the 50% splice snaps to panel 2 from either eave, not panel 2 from global left.
+
+[STAAD parameters](https://docs.bentley.com/LiveContent/web/STAAD.Pro-v2026.0.1/Help/en/topics/Design_Codes/Indian_Codes/r-stpst_IS800-2007_Design_Parameters.html):
+one LX per exported member, chosen from the peak bending or buckling interaction.
+No single LX represents both signs under reversal. Do not drop either engine's decision
+or average their results. Treat a rounded 1.000 FAIL as failure and allow a tighter retry.
+When shake passes are enabled, try one wider catalogue flange on exterior columns
+and re-trim; keep a better feasible incumbent. Stabilise the order of design variables
+for repeat runs. No assurance of a global minimum.

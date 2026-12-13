@@ -330,7 +330,9 @@ def restraint_lengths(mdl: FrameModel, fly_every: int, K: float = 1.0, bot_every
         else:
             outer = [] if ln["kind"] == "int" else list(range(n + 1))
         outer = sorted(set(outer) | {0, n})
-        inner = sorted(set(outer[::fly_every] if fly_every > 0 and ln["kind"] != "int" else []) | {0, n})
+        # Count fly braces from the support on both slopes, including odd panel counts.
+        sequence = outer[::-1] if ln["kind"] == "R-S" else outer
+        inner = sorted(set(sequence[::fly_every] if fly_every > 0 and ln["kind"] != "int" else []) | {0, n})
         Lz = ln["length"]
         for mid in ln["members"]:
             j = mdl.mem_index[mid]["j"]
@@ -419,12 +421,23 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
         if (k and sd is None) or (tf and c < d_web):                    # 8.4.2.2(b) needs c/d >= 1
             trials[key] = None
             return None
-        by_depth = {D: capacities(D, P, fy, *Ls[mid], sw, c, tf) for D in set(depths[mid].values())}
+        by_depth = {D: capacities(D, P, fy, *Ls[mid], sw, c, tf, sway=ln["type"] == "col")
+                    for D in set(depths[mid].values())}
         caps = {j: by_depth[D] for j, D in depths[mid].items()}
         worst, vmax, vtf = {}, 0.0, math.inf
+        # Classification can control sizing but is not a CHECK CODE strength ratio.
+        strength = (-1.0, "", 0, 0)
+        peak_ltb, lx = -1.0, Ls[mid][0]
         if len(pts[mid]) <= VEC_MIN * len(caps):   # few combinations (screened search): scalar checks
             for j, N, V, M, lc in pts[mid]:
                 r = ratios(caps[j], N, V, M)
+                ltb = max(r["buckling_y"], r["buckling_z"], r["bending"])
+                if ltb > peak_ltb:
+                    peak_ltb, lx = ltb, Ls[mid][0 if M >= 0 else 1]
+                if max(r.values()) > strength[0]:
+                    for name, value in r.items():
+                        if name != "cls" and value > strength[0]:
+                            strength = (value, name, lc, j)
                 chk = max(r, key=r.get)
                 if j not in worst or r[chk] > worst[j]["ratio"]:
                     worst[j] = dict(line=m["line_name"], member=mid, j=j, D_mm=round(depths[mid][j] * 1000),
@@ -439,6 +452,14 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
                 r = ratios_v(caps[jj], Pt[sel, 1], Pt[sel, 2], Pt[sel, 3])
                 names = names or list(r)
                 R = np.stack([r[q] for q in names])
+                ltb = np.maximum(np.maximum(r["buckling_y"], r["buckling_z"]), r["bending"])
+                idx = int(np.argmax(ltb))
+                if ltb[idx] > peak_ltb:
+                    peak_ltb, lx = ltb[idx], Ls[mid][0 if Pt[sel[idx], 3] >= 0 else 1]
+                assert names[0] == "cls"
+                a, b = np.unravel_index(np.argmax(R[1:]), R[1:].shape)
+                if R[a + 1, b] > strength[0]:
+                    strength = (float(R[a + 1, b]), names[a + 1], pts[mid][sel[b]][4], jj)
                 ck[sel] = np.argmax(R, axis=0)     # first maximum, as max(r, key=r.get)
                 val[sel] = R[ck[sel], np.arange(len(sel))]
             order = np.lexsort((-val, J))          # per station: largest ratio, first in point order on ties
@@ -457,7 +478,7 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
             row["flanges_only"] = caps[j]["flanges_only"]
         trials[key] = t = dict(member=mid, k=k, tf=tf, c=c, sd=sd, caps=caps, worst=worst, vmax=vmax, vtf=vtf,
                                vd_a=min(cp["Vd"] for cp in caps.values()),
-                               mx=max(w["ratio"] for w in worst.values()))
+                               strength=strength, lx=lx, mx=max(w["ratio"] for w in worst.values()))
         return t
 
     def select(m, allow_tf=True, post_cost=0):
@@ -742,6 +763,8 @@ def check_design(mdl: FrameModel, inp: dict, ends, disp, stiff: dict | None = No
     for row in rows:
         row["limit"] = target if row["member"] and row["lc"] in E else 1.0
     return dict(rows=rows, max_ratio=max(r["ratio"] for r in rows),
+                welded_strength={mid: t["strength"] for mid, t in choice.items()},
+                welded_lx={mid: t["lx"] for mid, t in choice.items()},
                 viol=sum(max(0.0, r["ratio"] - r["limit"]) for r in rows), stiffeners=stiffeners)
 
 
@@ -1266,7 +1289,8 @@ def encode(inp: dict, design: dict, var: list) -> list:
 
 def decode(inp: dict, var: list, x: list, T: dict | None = None) -> dict:
     T = T or inp["templates"]
-    d = {t: copy.deepcopy(T[t]) for t in {sl[0] for g in var for sl in g}}
+    # Preserve template order: later searches break equal-cost ties by variable order.
+    d = {t: copy.deepcopy(T[t]) for t in dict.fromkeys(sl[0] for g in var for sl in g)}
     for g, k in zip(var, x):
         for t, key, i in g:
             if t == "truss":
@@ -1306,6 +1330,13 @@ def _rank(r):
     return (not r["ok"], r["viol"], r["cost"])
 
 
+def _best_search(first, other):
+    best = min((first, other), key=lambda candidate: _rank(candidate["result"]))
+    for key in ("evals", "screened"):
+        best[key] = first[key] + other[key]
+    return best
+
+
 def optimise(inp: dict, start: dict | None = None, log=print, stop=lambda: False, shake_passes=1,
              workers: int | None = None) -> dict:
     """Discrete greedy minimisation of cost = steel weight (+ stiffener penalty). Returns dict(design, result, evals, seconds).
@@ -1333,11 +1364,19 @@ def optimise(inp: dict, start: dict | None = None, log=print, stop=lambda: False
         if any(d1[t]["knots"] != out["design"][t]["knots"] for t in SIX if t in d1):
             log("six-section knots moved with the optimised moment envelope -> search once more")
             _log_knots(inp, d1, log)
-            other = _search(inp, d1, log, stop, shake_passes, workers)
-            first = out
-            out = min((first, other), key=lambda candidate: _rank(candidate["result"]))
-            for key in ("evals", "screened"):
-                out[key] = first[key] + other[key]
+            out = _best_search(out, _search(inp, d1, log, stop, shake_passes, workers))
+    # A wider column flange can unlock a thinner web or shallower knee. This
+    # uphill move cannot be reached by the usual one-step reductions.
+    if (shake_passes and not stop() and out["result"]["ok"] and inp.get("scheme") == "peb"
+            and inp.get("options", {}).get("constant_bf", True) and "col_ext" in out["design"]):
+        wider = copy.deepcopy(out["design"])
+        plates = wider["col_ext"]["plates"]
+        width = next((b for b in CAT["bf"] if b > plates[0][1]), None)
+        if width is not None:
+            for plate in plates:
+                plate[1] = width
+            log(f"Checking wider exterior column flange ({width} mm) with a fresh trim")
+            out = _best_search(out, _search(inp, wider, log, stop, 0, workers))
     out["seconds"] = time.time() - t0
     return out
 
@@ -1699,14 +1738,17 @@ def _code_members(mdl):
 
 def _design_block(mdl: FrameModel, inp: dict, r: dict) -> list:
     """STAAD IS800 LSD code check with the optimiser's restraint lengths. STAAD takes ONE LTB length (LX)
-    per member, so LX follows the flange compressed by the member's larger ULS moment (fast engine):
+    per member, so LX follows the governing bending/buckling check for welded I members:
     inner flange -> fly-brace spacing, outer flange -> purlin/girt spacing.
-    ponytail: in moment-reversal members STAAD then checks the smaller-sign moment with the other flange's
+    In moment-reversal members STAAD then checks the opposite-sign moment with the other flange's
     length (can be un- or over-conservative); our station checks use the correct length for each sign."""
     Ls = restraint_lengths(mdl, int(inp["restraint"]["fly_every"]), *_truss_lengths(inp))
     sign = {m["id"]: m["sign_ic"] for m in mdl.members}
     lx = {}
     for i, mid in enumerate(r["mids"]):
+        if mid in r.get("welded_lx", {}):
+            lx[mid] = r["welded_lx"][mid]
+            continue
         m_ic = [sign[mid] * v for E in r["ends"].values() for v in (-E[i, 0, 5], E[i, 1, 5])]
         lx[mid] = Ls[mid][0] if max(m_ic) >= -min(m_ic) else Ls[mid][1]
     L = ["PARAMETER 1", "CODE IS800 LSD", f"FYLD {inp['fy'] * 1000:g} ALL",
@@ -1857,7 +1899,8 @@ def optimise_verified(inp: dict, folder: Path, log=print, stop=lambda: False, ro
             if not math.isfinite(v["staad_max"]):
                 break
             strength = max(strength, v["staad_max"])
-        if strength <= target:
+        # TRACK 2 rounds to three decimals: a printed 1.000 can still be FAIL.
+        if strength <= target and not (v["staad_fail"] and v["staad_max"] >= target):
             break
         work["limits"]["dc_target"] *= target / strength * 0.995
         start = out["design"]
@@ -1883,8 +1926,14 @@ def report(inp: dict, out: dict) -> str:
          f"lambda_cr (gravity combos, elastic eigenvalue) {r['lam_cr_gravity']:.2f}; "
          "member forces from P-Delta analysis",
          f"Internal checks: {'PASS' if r['ok'] else 'FAIL'}; strength target {inp['limits']['dc_target']:g}; "
-         f"peak ratio {r['max_ratio']:.6f}",
+         f"all constraints peak {r['max_ratio']:.6f}",
          "Preliminary search; no guarantee of global minimum or code compliance.", ""]
+    for source, result in (("internal forces", r), ("STAAD forces", out.get("verify") or {})):
+        steel = result.get("welded_strength")
+        if steel:
+            mid = max(steel, key=lambda m: steel[m][0])
+            ratio, check, lc, j = steel[mid]
+            L.append(f"Welded I strength on {source}: {ratio:.6f} ({check}, member {mid}, LC {lc}, grid {j:.3f})")
     if not out.get("verify") and not out.get("verification_required"):
         L.append("Internal checks only - not STAAD verified; tapered member capacities may differ.")
     if out.get("verification_required") and not out.get("verify"):
@@ -1906,7 +1955,8 @@ def report(inp: dict, out: dict) -> str:
         if t in _six(inp, d):
             L.append("    six sections from the ULS |M| envelope: D0>=D1>=D2>=D3=D4<=D5<=D6<=D0, D5 >= line D4-D6 "
                      "(no apex spike); plates change only at knots 2 and 4")
-    L.append("IS 800:2007 8.2.1.1(a): above d/tw = 67 epsilon, flanges resist axial force and bending.")
+    L.append("8.2.1.1(a): above 67 epsilon, local N and M on flanges. 7.3.2: gross buckling area for Classes 1-3.")
+    L.append("9.3.2.2 welded I: uniform CmLT = 1; sway column Cmz = 0.9, otherwise 1. Verify restraint and mode.")
     L.append("Taper checks include mid-depth and the flange-only transition; station numbers follow the grid.")
     if slender_web(inp):
         L.append(f"Slender-web option ON (IS 800 8.2.1.1(a)); unstiffened web d/tw limit min(200 eps_w, 345 eps_f^2) = "
@@ -2002,9 +2052,17 @@ def report(inp: dict, out: dict) -> str:
     v = out.get("verify")
     if v:
         L += ["", f"STAAD VERIFICATION ({v['files']['ULS']}, P-Delta)",
-              f"  combined verification: {'PASS' if _feasible(out) else 'FAIL'}; our max ratio on STAAD forces {v['max_ratio']:.6f}",
+              f"  combined verification: {'PASS' if _feasible(out) else 'FAIL'}; all constraints on STAAD results {v['max_ratio']:.6f}",
               f"  STAAD IS800 LSD CHECK CODE: max ratio {staad_max_text(v)}, "
               f"FAIL members: {v['staad_fail'] or 'none'}"]
+        if v.get("welded_strength"):
+            L.append("  Welded I envelope comparison (different checks or load cases may govern):")
+            L.append("  LX in metres: one length in STAAD; internal checks switch flanges on moment reversal.")
+            L.append("  Member   LX      Internal on STAAD forces              STAAD CHECK CODE")
+            for mid, (ratio, check, lc, _) in sorted(v["welded_strength"].items()):
+                code = v["staad_code"][mid]
+                L.append(f"  {mid:6}   {r['welded_lx'][mid]:5.3f}   {ratio:.4f} {check:<13} LC {lc:<6}      "
+                         f"{code['ratio']:.3f} {code['condition']} LC {code['load']} {code['status']}")
         if slender_web(inp):
             L.append(f"  slender-web members (STAAD uses gross properties; our 8.2.1.1(a) check governs): "
                      f"{v['staad_slender'] or 'none'}")
