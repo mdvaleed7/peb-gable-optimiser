@@ -1,0 +1,47 @@
+# PEB Multi-Span 2D Frame Optimiser & STAAD.Pro Bridge (Pure C# / .NET 8)
+
+**Preliminary sizing only.** A historical 15 m trial passed internally but failed 10 STAAD checks; the corrected web-buckling check rejects it. Internal and STAAD utilisations are not interchangeable. See [validation evidence and limits](docs/engineering/VALIDATION.md).
+
+## Architecture (`src-dotnet/PebOptimiser.sln`)
+
+100% native **C# (.NET 8)** with zero Python runtime dependencies:
+
+| Project / Module | Role |
+|---|---|
+| `PebOptimiser.Core/BandedSpdSolver.cs` | Banded symmetric positive-definite (SPD) Cholesky solver (`2.54x` faster than SciPy LAPACK) |
+| `PebOptimiser.Core/Is800Engine.cs` | IS 800:2007 (LSM + Amd. 1) & IS 800:2026 welded-I, hollow-section (IS 4923), and double-angle (IS 808) checks (`88x–229x` faster than Python; exact 12-decimal parity; enforces `Kz >= 1.0` & `KLT >= 0.0`) |
+| `PebOptimiser.Core/TaperBuckling.cs` | Tapered flexible-web lateral-torsional buckling eigenproblem (Andrade 2007 benchmarks) |
+| `PebOptimiser.Core/Model/` | `FrameInput`, `FrameModel`, `Is875WindCpe` (IS 875 Part 3:2015), `StdExporter` (STAAD.Pro `.std` ULS P-Delta, SLS, Buckling) |
+| `PebOptimiser.Core/Solver/LinearFrame2D.cs` | 2D banded P-Delta (`(K - Kg) u = F`), SLS deflection/drift, and Horne buckling factor `lambda_cr` solver |
+| `PebOptimiser.Core/Optimisation/` | `PebEvaluator` & multi-core `PebSearchOptimiser` (`~9.8x` faster than 4-process Python; ~441 full P-Delta analyses/sec on 2x24 m demo) |
+| `PebOptimiser.Core/Staad/` | `HeadlessStaadRunner` (`SProStaad.exe`), `StaadAnlParser` (`.ANL` forces, displacements, buckling, IS 800 ratios), `OpenStaadComClient` |
+| `PebOptimiser.Cli` | Standalone CLI (`--check \| --optimise`, `--two-span \| --single-span <m>`, `--export-std <dir>`, `--staad-verify <dir>`) |
+| `PebOptimiser.Bench` | Throughput & parity benchmark harness |
+| `PebOptimiser.Tests` | **28 xUnit tests** covering analytical parity, IS 800:2007/2026 checks, P-Delta, `.std` export, `.ANL` parsing, and full optimisation |
+
+## Engineering Data Catalogues
+- `angles_is808.json` — IS 808-2021 double equal angle section catalogue
+- `tubes_is4923.json` — IS 4923-2017 SHS/RHS hollow section catalogue
+- `demo/demo_compare_crane.json` — Reference 2-span crane comparison input
+
+## Build, Test & Run
+
+```powershell
+# Build & run full 28-test xUnit regression suite (TreatWarningsAsErrors=true)
+dotnet test src-dotnet/PebOptimiser.sln -c Release --nologo
+
+# Check or optimise built-in single-span / 2x24 m two-span PEB demos
+dotnet run --project src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -- --check --two-span
+dotnet run --project src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -- --optimise --single-span 20
+
+# Run numerical & P-Delta benchmarks
+dotnet run --project src-dotnet/PebOptimiser.Bench/PebOptimiser.Bench.csproj -c Release
+
+# Publish standalone single-file Windows x64 executable
+dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/win-x64
+```
+
+## IS 800:2026 Review Hold & Limitations
+- **IS 800:2026 draft option:** Preliminary plane welded-I portals only; independent finite-strip checks found lower web-dominated modes in thin sections—require separate local and coupled stability verification. Fork-ended intervals only; no crane cantilevers; Class 4 compression flanges cannot qualify for the shear-susceptible web flange-only route.
+- **Conventions:** Internal units `m`, `kN`, `kN·m`, `MPa`, `kg`; fabrication dimensions in `mm`; STAAD export uses `METER KN`, XY plane, Y up, deeper end first (`TAPERED f1 >= f3`).
+- **STAAD.Pro Verification:** Live STAAD.Pro runs require a licensed Windows STAAD.Pro installation (`SProStaad.exe` or `PEB_STAAD_EXE`). See [`docs/engineering/VALIDATION.md`](docs/engineering/VALIDATION.md) for verified portal comparison evidence.

@@ -1,0 +1,21 @@
+# .NET build & publish artifacts
+bin/
+obj/
+dist/
+*.user
+*.suo
+.vs/
+
+# Generated STAAD.Pro export outputs
+demo/*.std
+demo/*.ANL
+demo/station_map.json
+demo/model_summary.txt
+demo/results_*.csv
+demo/results_summary.json
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

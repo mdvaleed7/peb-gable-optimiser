@@ -1,0 +1,28 @@
+name: build-exe
+
+# Standalone self-contained Windows x64 CLI package via dotnet publish.
+# Run from the Actions tab (Run workflow) or by pushing a tag v*.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Run xUnit regression suite
+        run: dotnet test src-dotnet/PebOptimiser.sln -c Release --nologo
+      - name: Publish standalone win-x64 PebOptimiser CLI
+        run: dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/win-x64 --nologo
+      - name: Self-test published executable
+        run: .\dist\win-x64\PebOptimiser.Cli.exe --optimise --single-span 20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PEB_Gable_Optimiser_win64
+          path: dist/win-x64/
+          retention-days: 30

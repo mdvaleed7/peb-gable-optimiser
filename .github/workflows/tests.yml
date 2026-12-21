@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  dotnet:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build full C# (.NET 8) PebOptimiser solution
+        run: dotnet build src-dotnet/PebOptimiser.sln -c Release --nologo
+      - name: Run xUnit test suite
+        run: dotnet test src-dotnet/PebOptimiser.sln -c Release --no-build --nologo
+      - name: Run CLI single-span optimisation smoke check
+        run: dotnet run --project src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release --no-build -- --optimise --single-span 20

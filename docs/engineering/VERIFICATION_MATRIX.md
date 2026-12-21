@@ -1,0 +1,12 @@
+# Engineering Verification Matrix — `peb-gable-optimiser`
+
+**Last Verified:** 2026-12-21 (`audit/optistruct-master-qa`, all 5/5 CI suites PASS)
+
+| ID | Calculation / Check | Authoritative Source | Implementation | Independent Benchmark & Expected | Tolerance | Status |
+|---|---|---|---|---|---|---|
+| PB-01 | 2D tapered frame FE statics, pinned portal knee moment & reversed members | Classical structural mechanics; virtual work | `model.py`, `banded.py` | `L=20 m, h=6 m, 10 kN/m` pinned portal: closed-form knee `277.778 kN·m` vs FE `277.387 kN·m` (`0.14%`), mid-span `-222.613` vs `222.222 kN·m`; `sum R = -sum P` (`1.1e-11`) | `<= 1%` (coarse mesh), `1e-10` (statics) | **PASS (Offline/CI)** (`test_model.py`, `test_runner_plumbing.py`) |
+| PB-02 | Banded Cholesky assembly (`BandedSPD.band`) performance & accuracy | LAPACK `pbtrf`/`pbtrs` + RCM permutation | `banded.py` | `np.bincount` vs `np.add.at` (300 DOF × 500 assemblies): `69.4 ms → 30.5 ms` (**2.28× faster**), `maxdiff = 0.00e+00` | `1e-12` | **PASS (Offline/CI)** (`test_model.py`, benchmark) |
+| PB-03 | IS 875-3 wind design pressure `pd` & crane wheel influence | IS 875 (Part 3):2015 Cl. 6.3, 7.2 | `model.py` | `44 m/s`: `pz = 1.1616 kPa`, `0.7*pz` floor = `0.81312 kPa`; 4 wheels on 2×6 m bays: influence `8/3` | `1e-6` | **PASS (Offline/CI)** (`test_optimiser.py`) |
+| PB-04 | IS 800:2007 section class, shear, tension-field, LTB & Cl. 9.3.2.2 interaction | IS 800:2007 (+ Amend. 1) Table 2, Cl. 8.2, 8.4, 9.3 | `is800.py` | `Kz >= 1.0` (`lam_z < 0.2`), `KLT >= 0`; 32-design exhaustive enumeration matches exact `1472.595 kg` optimum; 200 random 6-section designs valid | `1e-4` | **PASS (Offline/CI)** (`is800.py`, `test_optimiser.py`) |
+| PB-05 | Global elastic buckling (`lambda_cr` sparse vs dense) | Horne / matrix geometric stiffness `K - lambda Kg` | `model.py` | Two-span seed sparse vs dense eigenvalue agrees within `1e-8` relative | `1e-8` rel | **PASS (Offline/CI)** (`test_optimiser.py`) |
+| PB-06 | STAAD.Pro 2026 cross-check (`MTH 1` & `MTH 2`, 4 portal spans 12–24 m) | IS 800:2007 + STAAD.Pro 2026 TRACK 2 | `staad.py`, `openstaad_runner.py`, `validate_portals.py` | Historical baseline (`a7a0b8e`): all 86/86 members passed both settings, end-moment diff `0.203%–0.803%`; plumbing/parser verified offline (`test_runner_plumbing.py`) | `<= 1%` force diff | **PASS (Offline Plumbing)** / **NOT RE-RUN (Live STAAD.Pro 2026 on `9bb9ce2`)** |
