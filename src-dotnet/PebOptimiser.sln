@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PebOptimiser.Bench", "PebOp
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PebOptimiser.Cli", "PebOptimiser.Cli\PebOptimiser.Cli.csproj", "{23909852-96E2-47C7-83C2-968E50132443}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PebOptimiser.Ui", "PebOptimiser.Ui\PebOptimiser.Ui.csproj", "{8F91D214-A6C0-4A4E-B7F8-41236D95E601}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -36,5 +38,9 @@ Global
 		{23909852-96E2-47C7-83C2-968E50132443}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{23909852-96E2-47C7-83C2-968E50132443}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{23909852-96E2-47C7-83C2-968E50132443}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F91D214-A6C0-4A4E-B7F8-41236D95E601}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F91D214-A6C0-4A4E-B7F8-41236D95E601}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F91D214-A6C0-4A4E-B7F8-41236D95E601}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F91D214-A6C0-4A4E-B7F8-41236D95E601}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

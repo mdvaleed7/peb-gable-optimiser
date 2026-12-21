@@ -5,20 +5,29 @@ on:
   pull_request:
 
 jobs:
-  dotnet:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  dotnet-windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-      - name: Build full C# (.NET 8) PebOptimiser solution
+      - name: Build full C# (.NET 8) solution including WPF-UI desktop app
         run: dotnet build src-dotnet/PebOptimiser.sln -c Release --nologo
       - name: Run xUnit test suite
-        run: dotnet test src-dotnet/PebOptimiser.sln -c Release --no-build --nologo
+        run: dotnet test src-dotnet/PebOptimiser.Tests/PebOptimiser.Tests.csproj -c Release --no-build --nologo
       - name: Run CLI single-span optimisation smoke check
         run: dotnet run --project src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release --no-build -- --optimise --single-span 20
+
+  dotnet-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build and test cross-platform Core + CLI
+        run: |
+          dotnet build src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release --nologo
+          dotnet test src-dotnet/PebOptimiser.Tests/PebOptimiser.Tests.csproj -c Release --nologo
+          dotnet run --project src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release --no-build -- --optimise --single-span 20

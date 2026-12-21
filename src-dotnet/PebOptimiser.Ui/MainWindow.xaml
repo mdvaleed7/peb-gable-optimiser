@@ -1,0 +1,267 @@
+<ui:FluentWindow
+    x:Class="PebOptimiser.Ui.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    Title="OptiStruct PEB Gable Optimiser — IS 800 &amp; STAAD.Pro (.NET 8 + WPF-UI)"
+    Width="1380"
+    Height="860"
+    MinWidth="1060"
+    MinHeight="700"
+    ExtendsContentIntoTitleBar="True"
+    WindowBackdropType="Mica"
+    WindowStartupLocation="CenterScreen">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Fluent Windows 11 Title Bar -->
+        <ui:TitleBar
+            Grid.Row="0"
+            Title="OptiStruct PEB Gable Optimiser — IS 800:2007 / 2026 &amp; STAAD.Pro Workbench"
+            ShowMaximize="True"
+            ShowMinimize="True" />
+
+        <!-- Primary Engineering Action Bar -->
+        <DockPanel Grid.Row="1" Margin="14,6,14,8" LastChildFill="False">
+            <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                <ui:Button x:Name="BtnCheckSeed" Content="Check Seed" Appearance="Primary" Icon="{ui:SymbolIcon Play24}" Click="CheckSeed_Click" Margin="0,0,8,0" />
+                <ui:Button x:Name="BtnOptimise" Content="Optimise (Multi-Core C#)" Appearance="Success" Icon="{ui:SymbolIcon Flash24}" Click="Optimise_Click" Margin="0,0,8,0" />
+                <ui:Button x:Name="BtnExportStd" Content="Export STAAD .std Suite" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowExport24}" Click="ExportStd_Click" Margin="0,0,8,0" />
+                <ui:Button x:Name="BtnStaadVerify" Content="STAAD.Pro Verify" Appearance="Secondary" Icon="{ui:SymbolIcon CheckmarkCircle24}" Click="StaadVerify_Click" Margin="0,0,8,0" />
+                <ui:Button x:Name="BtnExportCsv" Content="Export Checks CSV" Appearance="Secondary" Icon="{ui:SymbolIcon Table24}" Click="ExportCsv_Click" />
+                <ui:ProgressRing x:Name="BusyRing" IsIndeterminate="True" Width="22" Height="22" Visibility="Collapsed" Margin="12,0,0,0" VerticalAlignment="Center" />
+            </WrapPanel>
+
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <ui:ToggleSwitch x:Name="ThemeToggle" IsChecked="True" OnContent="Dark" OffContent="Light" Checked="ThemeToggle_Changed" Unchecked="ThemeToggle_Changed" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Engineering Status & Code Notice Banner -->
+        <ui:InfoBar
+            x:Name="StatusBanner"
+            Grid.Row="2"
+            Title="Ready — Preliminary PEB Sizing Workbench"
+            Message="Select a frame preset or edit geometry/loads, then run Check Seed or multi-core Optimise."
+            Severity="Informational"
+            IsOpen="True"
+            IsClosable="False"
+            Margin="14,0,14,8" />
+
+        <!-- Live Engineering KPI Cards -->
+        <UniformGrid Grid.Row="3" Columns="5" Margin="14,0,14,10">
+            <ui:Card Padding="12" Margin="0,0,8,0">
+                <StackPanel>
+                    <ui:TextBlock Text="Steel Weight" FontTypography="Caption" Appearance="Secondary" />
+                    <ui:TextBlock x:Name="KpiWeight" Text="—" FontTypography="Subtitle" />
+                </StackPanel>
+            </ui:Card>
+            <ui:Card Padding="12" Margin="0,0,8,0">
+                <StackPanel>
+                    <ui:TextBlock Text="Max D/C Ratio" FontTypography="Caption" Appearance="Secondary" />
+                    <ui:TextBlock x:Name="KpiMaxDc" Text="—" FontTypography="Subtitle" />
+                </StackPanel>
+            </ui:Card>
+            <ui:Card Padding="12" Margin="0,0,8,0">
+                <StackPanel>
+                    <ui:TextBlock Text="Governing Check" FontTypography="Caption" Appearance="Secondary" />
+                    <ui:TextBlock x:Name="KpiGov" Text="—" FontTypography="BodyStrong" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </ui:Card>
+            <ui:Card Padding="12" Margin="0,0,8,0">
+                <StackPanel>
+                    <ui:TextBlock Text="Gravity Buckling λ_cr" FontTypography="Caption" Appearance="Secondary" />
+                    <ui:TextBlock x:Name="KpiLamCr" Text="—" FontTypography="Subtitle" />
+                </StackPanel>
+            </ui:Card>
+            <ui:Card Padding="12">
+                <StackPanel>
+                    <ui:TextBlock Text="Design Status &amp; Time" FontTypography="Caption" Appearance="Secondary" />
+                    <ui:TextBlock x:Name="KpiStatus" Text="—" FontTypography="BodyStrong" />
+                </StackPanel>
+            </ui:Card>
+        </UniformGrid>
+
+        <!-- Main Split Engineering Workspace -->
+        <Grid Grid.Row="4" Margin="14,0,14,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="400" MinWidth="340" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Column: Parametric Frame & Code Inputs -->
+            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="0,0,6,0">
+                    <ui:CardExpander Header="1. Frame Preset &amp; Design Code" Icon="{ui:SymbolIcon Building24}" IsExpanded="True" Margin="0,0,0,10">
+                        <StackPanel>
+                            <ui:TextBlock Text="Preset Template" FontTypography="Caption" Appearance="Secondary" Margin="0,0,0,4" />
+                            <ComboBox x:Name="CmbPreset" SelectedIndex="0" SelectionChanged="Preset_SelectionChanged" Margin="0,0,0,8">
+                                <ComboBoxItem Content="Single-Span 20 m Welded-I Portal" />
+                                <ComboBoxItem Content="Two-Span 2x24 m Multigable PEB Demo" />
+                            </ComboBox>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <ui:TextBlock Text="IS 800 Edition" FontTypography="Caption" Appearance="Secondary" Margin="0,0,0,4" />
+                                    <ComboBox x:Name="CmbCode" SelectedIndex="0">
+                                        <ComboBoxItem Content="2007" />
+                                        <ComboBoxItem Content="2026" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <ui:TextBlock Text="Exterior Base" FontTypography="Caption" Appearance="Secondary" Margin="0,0,0,4" />
+                                    <ComboBox x:Name="CmbBaseExt" SelectedIndex="0">
+                                        <ComboBoxItem Content="PINNED" />
+                                        <ComboBoxItem Content="FIXED" />
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </ui:CardExpander>
+
+                    <ui:CardExpander Header="2. Geometry &amp; Steel Material (SI: m, MPa)" Icon="{ui:SymbolIcon Grid24}" IsExpanded="True" Margin="0,0,0,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="120" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="95" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <ui:TextBlock Grid.Row="0" Grid.Column="0" Text="Spans (m, csv)" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtSpans" Grid.Row="0" Grid.Column="1" Text="20" Margin="0,3" />
+                            <ui:TextBlock Grid.Row="0" Grid.Column="3" Text="Eave H (m)" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtEave" Grid.Row="0" Grid.Column="4" Text="7.0" Margin="0,3" />
+
+                            <ui:TextBlock Grid.Row="1" Grid.Column="0" Text="Roof Slope (1:x)" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtSlope" Grid.Row="1" Grid.Column="1" Text="0.10" Margin="0,3" />
+                            <ui:TextBlock Grid.Row="1" Grid.Column="3" Text="Bay (m)" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtBay" Grid.Row="1" Grid.Column="4" Text="7.5" Margin="0,3" />
+
+                            <ui:TextBlock Grid.Row="2" Grid.Column="0" Text="Steel fy (MPa)" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtFy" Grid.Row="2" Grid.Column="1" Text="345" Margin="0,3" />
+                            <ui:TextBlock Grid.Row="2" Grid.Column="3" Text="Steel fu" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtFu" Grid.Row="2" Grid.Column="4" Text="490" Margin="0,3" />
+
+                            <ui:TextBlock Grid.Row="3" Grid.Column="0" Text="Purlin Sp. (m)" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtPurlin" Grid.Row="3" Grid.Column="1" Text="1.5" Margin="0,3" />
+                            <ui:TextBlock Grid.Row="3" Grid.Column="3" Text="Fly Every" VerticalAlignment="Center" />
+                            <ui:TextBox x:Name="TxtFly" Grid.Row="3" Grid.Column="4" Text="2" Margin="0,3" />
+                        </Grid>
+                    </ui:CardExpander>
+
+                    <ui:CardExpander Header="3. Loads &amp; Optimiser Controls" Icon="{ui:SymbolIcon Wrench24}" IsExpanded="True">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="95" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <ui:TextBlock Grid.Row="0" Grid.Column="0" Text="Wind Vb (m/s)" VerticalAlignment="Center" />
+                                <ui:TextBox x:Name="TxtVb" Grid.Row="0" Grid.Column="1" Text="44" Margin="0,3" />
+                                <ui:TextBlock Grid.Row="0" Grid.Column="3" Text="Live (kPa)" VerticalAlignment="Center" />
+                                <ui:TextBox x:Name="TxtLl" Grid.Row="0" Grid.Column="4" Text="0.75" Margin="0,3" />
+
+                                <ui:TextBlock Grid.Row="1" Grid.Column="0" Text="SDL (kPa)" VerticalAlignment="Center" />
+                                <ui:TextBox x:Name="TxtSdl" Grid.Row="1" Grid.Column="1" Text="0.15" Margin="0,3" />
+                                <ui:TextBlock Grid.Row="1" Grid.Column="3" Text="Coll. (kPa)" VerticalAlignment="Center" />
+                                <ui:TextBox x:Name="TxtColl" Grid.Row="1" Grid.Column="4" Text="0.10" Margin="0,3" />
+
+                                <ui:TextBlock Grid.Row="2" Grid.Column="0" Text="D/C Target" VerticalAlignment="Center" />
+                                <ui:TextBox x:Name="TxtDcTarget" Grid.Row="2" Grid.Column="1" Text="1.00" Margin="0,3" />
+                                <ui:TextBlock Grid.Row="2" Grid.Column="3" Text="Shake Passes" VerticalAlignment="Center" />
+                                <ui:TextBox x:Name="TxtShake" Grid.Row="2" Grid.Column="4" Text="1" Margin="0,3" />
+                            </Grid>
+
+                            <ui:ToggleSwitch x:Name="SwStiffeners" IsChecked="False" OnContent="Web Stiffeners Enabled" OffContent="Unstiffened Webs" Margin="0,8,0,4" />
+                            <ui:ToggleSwitch x:Name="SwScreen" IsChecked="True" OnContent="Combo Screening Enabled" OffContent="Evaluate All Combos" Margin="0,2,0,0" />
+                        </StackPanel>
+                    </ui:CardExpander>
+                </StackPanel>
+            </ScrollViewer>
+
+            <GridSplitter Grid.Column="1" Width="10" HorizontalAlignment="Stretch" Background="Transparent" />
+
+            <!-- Right Column: 2D Frame Canvas, Station Checks Grid & Log -->
+            <TabControl Grid.Column="2">
+                <TabItem Header="2D Tapered Frame &amp; D/C Diagram">
+                    <Grid Margin="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" CornerRadius="6" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1" Background="#FFFFFF">
+                            <Canvas x:Name="FrameCanvas" ClipToBounds="True" SizeChanged="FrameCanvas_SizeChanged" />
+                        </Border>
+                        <ui:Card Grid.Row="1" Margin="0,10,0,0" Padding="10">
+                            <ui:TextBlock x:Name="TxtFrameLegend" Text="Color Legend: Green = D/C &#x2264; 0.85 | Amber = 0.85 &lt; D/C &#x2264; 1.00 | Red = D/C &gt; 1.00 (Fail)" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" />
+                        </ui:Card>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="IS 800 Station &amp; Member Checks">
+                    <Grid Margin="8">
+                        <ui:DataGrid x:Name="ChecksGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="75" />
+                                <DataGridTextColumn Header="Member" Binding="{Binding MemberId}" Width="75" />
+                                <DataGridTextColumn Header="Station" Binding="{Binding StationJ, StringFormat=F2}" Width="65" />
+                                <DataGridTextColumn Header="Depth (mm)" Binding="{Binding DepthMm}" Width="85" />
+                                <DataGridTextColumn Header="Check" Binding="{Binding Check}" Width="140" />
+                                <DataGridTextColumn Header="D/C Ratio" Binding="{Binding Ratio, StringFormat=F4}" Width="85" />
+                                <DataGridTextColumn Header="Limit" Binding="{Binding Limit, StringFormat=F2}" Width="65" />
+                                <DataGridTextColumn Header="LC" Binding="{Binding LoadCase}" Width="60" />
+                                <DataGridTextColumn Header="N (kN)" Binding="{Binding N, StringFormat=F1}" Width="80" />
+                                <DataGridTextColumn Header="V (kN)" Binding="{Binding V, StringFormat=F1}" Width="80" />
+                                <DataGridTextColumn Header="M (kN·m)" Binding="{Binding M, StringFormat=F1}" Width="90" />
+                            </DataGrid.Columns>
+                        </ui:DataGrid>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="Optimiser &amp; STAAD.Pro Log">
+                    <Grid Margin="8">
+                        <ui:TextBox x:Name="TxtLog" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                                    VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                                    FontFamily="Consolas" FontSize="12" VerticalContentAlignment="Top" />
+                    </Grid>
+                </TabItem>
+            </TabControl>
+        </Grid>
+
+        <!-- Bottom Fluent Status Bar -->
+        <Border Grid.Row="5" Padding="14,6" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+            <ui:TextBlock x:Name="TxtFooter" Text="Native C# (.NET 8) PebOptimiser Engine | Internal units: m, kN, kN·m, MPa, kg" FontTypography="Caption" Appearance="Secondary" />
+        </Border>
+    </Grid>
+</ui:FluentWindow>

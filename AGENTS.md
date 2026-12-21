@@ -11,6 +11,7 @@ Read [`PROJECT_CONTEXT.md`](docs/engineering/PROJECT_CONTEXT.md), [`ENGINEERING_
   - `Solver/LinearFrame2D.cs` — 2D banded P-Delta, SLS, and Horne buckling solver.
   - `Optimisation/` — `PebEvaluator.cs`, `PebOptimiserModels.cs`, `PebSearchOptimiser.cs`.
   - `Staad/` — `HeadlessStaadRunner.cs`, `StaadAnlParser.cs`, `OpenStaadComClient.cs`.
+- **Desktop GUI (`src-dotnet/PebOptimiser.Ui/`):** Windows 11 Fluent Design desktop workbench built on `WPF-UI` (`lepoco/wpfui` 4.3.0, `net8.0-windows`, `UseWPF=true`, `TreatWarningsAsErrors=true`) wired directly to `PebOptimiser.Core` with zero duplicated calculation logic. Builds on `windows-latest` CI; `ubuntu-latest` CI builds cross-platform `Core` + `Cli` + `Tests`.
 
 ## 2. Governing Design Codes, Units & Invariants
 - **Standards:** IS 800:2007 (LSM, + Amendment 1), IS 800:2026 draft (preliminary welded-I portals only — review hold applies), and IS 875 (Part 3):2015.

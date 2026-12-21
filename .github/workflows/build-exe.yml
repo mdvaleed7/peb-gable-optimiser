@@ -1,6 +1,6 @@
 name: build-exe
 
-# Standalone self-contained Windows x64 CLI package via dotnet publish.
+# Standalone self-contained Windows x64 WPF-UI desktop app + CLI via dotnet publish.
 # Run from the Actions tab (Run workflow) or by pushing a tag v*.
 on:
   workflow_dispatch:
@@ -15,12 +15,16 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-      - name: Run xUnit regression suite
-        run: dotnet test src-dotnet/PebOptimiser.sln -c Release --nologo
-      - name: Publish standalone win-x64 PebOptimiser CLI
-        run: dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/win-x64 --nologo
-      - name: Self-test published executable
-        run: .\dist\win-x64\PebOptimiser.Cli.exe --optimise --single-span 20
+      - name: Build full solution and run xUnit regression suite
+        run: |
+          dotnet build src-dotnet/PebOptimiser.sln -c Release --nologo
+          dotnet test src-dotnet/PebOptimiser.Tests/PebOptimiser.Tests.csproj -c Release --no-build --nologo
+      - name: Publish standalone win-x64 PebOptimiser WPF-UI Desktop App + CLI
+        run: |
+          dotnet publish src-dotnet/PebOptimiser.Ui/PebOptimiser.Ui.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-x64/ui --nologo
+          dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/win-x64/cli --nologo
+      - name: Self-test published CLI executable
+        run: .\dist\win-x64\cli\PebOptimiser.Cli.exe --optimise --single-span 20
       - uses: actions/upload-artifact@v4
         with:
           name: PEB_Gable_Optimiser_win64

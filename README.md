@@ -15,6 +15,7 @@
 | `PebOptimiser.Core/Solver/LinearFrame2D.cs` | 2D banded P-Delta (`(K - Kg) u = F`), SLS deflection/drift, and Horne buckling factor `lambda_cr` solver |
 | `PebOptimiser.Core/Optimisation/` | `PebEvaluator` & multi-core `PebSearchOptimiser` (`~9.8x` faster than 4-process Python; ~441 full P-Delta analyses/sec on 2x24 m demo) |
 | `PebOptimiser.Core/Staad/` | `HeadlessStaadRunner` (`SProStaad.exe`), `StaadAnlParser` (`.ANL` forces, displacements, buckling, IS 800 ratios), `OpenStaadComClient` |
+| `PebOptimiser.Ui` | **WPF-UI 4.3.0** (`lepoco/wpfui`) Windows 11 Fluent Design desktop engineering workbench — live 2D tapered frame & D/C canvas, async multi-core optimiser, IS 800 station grid, CSV & STAAD `.std` export, Headless STAAD.Pro verify, Dark/Light themes |
 | `PebOptimiser.Cli` | Standalone CLI (`--check \| --optimise`, `--two-span \| --single-span <m>`, `--export-std <dir>`, `--staad-verify <dir>`) |
 | `PebOptimiser.Bench` | Throughput & parity benchmark harness |
 | `PebOptimiser.Tests` | **28 xUnit tests** covering analytical parity, IS 800:2007/2026 checks, P-Delta, `.std` export, `.ANL` parsing, and full optimisation |
@@ -30,15 +31,19 @@
 # Build & run full 28-test xUnit regression suite (TreatWarningsAsErrors=true)
 dotnet test src-dotnet/PebOptimiser.sln -c Release --nologo
 
-# Check or optimise built-in single-span / 2x24 m two-span PEB demos
+# Launch the WPF-UI 4.3.0 Windows 11 Fluent Design Desktop Workbench (Windows x64)
+dotnet run --project src-dotnet/PebOptimiser.Ui/PebOptimiser.Ui.csproj -c Release
+
+# Check or optimise built-in single-span / 2x24 m two-span PEB demos via CLI
 dotnet run --project src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -- --check --two-span
 dotnet run --project src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -- --optimise --single-span 20
 
 # Run numerical & P-Delta benchmarks
 dotnet run --project src-dotnet/PebOptimiser.Bench/PebOptimiser.Bench.csproj -c Release
 
-# Publish standalone single-file Windows x64 executable
-dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/win-x64
+# Publish standalone Windows x64 executables (WPF-UI Desktop App + CLI)
+dotnet publish src-dotnet/PebOptimiser.Ui/PebOptimiser.Ui.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-x64/ui
+dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/win-x64/cli
 ```
 
 ## IS 800:2026 Review Hold & Limitations
