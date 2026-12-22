@@ -4,7 +4,7 @@ public readonly record struct TaperSegment(double Length, double Da, double Db, 
 public readonly record struct TaperCriticalResult(double Pcry, double Pcrz, double PcrT, double Mcr);
 
 /// <summary>
-/// Native C# (.NET 8) port of taper_buckling.py (IS 800:2026 Annex E-1.1 elastic critical actions
+/// Native C# (.NET 10) port of taper_buckling.py (IS 800:2026 Annex E-1.1 elastic critical actions
 /// for fork-ended, doubly symmetric welded I runs with Nijgh & Veljkovic 2020 warping + flexible web).
 /// Zero external solver dependencies: pure dense Cholesky + Jacobi symmetric eigensolver.
 /// </summary>

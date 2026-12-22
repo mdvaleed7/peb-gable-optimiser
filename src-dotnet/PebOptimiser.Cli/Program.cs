@@ -48,7 +48,7 @@ for (int i = 0; i < args.Length; i++)
             break;
         case "--help":
         case "-h":
-            Console.WriteLine("PebOptimiser.Cli (.NET 8) — Native C# PEB Frame Model, Optimiser & STAAD.Pro Exporter");
+            Console.WriteLine("PebOptimiser.Cli (.NET 10) — Native C# PEB Frame Model, Optimiser & STAAD.Pro Exporter");
             Console.WriteLine("Usage: PebOptimiser.Cli [--check | --optimise] [--two-span | --single-span <m>] [--workers <N>] [--shake <N>] [--buckling-maxsteps <1..100>] [--export-std <dir>] [--staad-verify <dir>]");
             return 0;
     }

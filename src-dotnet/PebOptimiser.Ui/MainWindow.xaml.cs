@@ -226,7 +226,7 @@ public partial class MainWindow : FluentWindow
         }
         finally
         {
-            SetBusy(false, "Ready | Native C# (.NET 8) PebOptimiser Engine");
+            SetBusy(false, "Ready | Native C# (.NET 10) PebOptimiser Engine");
         }
     }
 
@@ -300,7 +300,7 @@ public partial class MainWindow : FluentWindow
         }
         finally
         {
-            SetBusy(false, "Ready | Native C# (.NET 8) PebOptimiser Engine");
+            SetBusy(false, "Ready | Native C# (.NET 10) PebOptimiser Engine");
         }
     }
 

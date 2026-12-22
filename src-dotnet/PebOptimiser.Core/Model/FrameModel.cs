@@ -2,7 +2,7 @@ namespace PebOptimiser.Core.Model;
 
 /// <summary>
 /// Parametric 2D multi-span pitched-roof PEB portal frame model.
-/// Exact native C# (.NET 8) port of peb_frame_model.FrameModel (STAAD PLANE XY, METER-KN, TR G.4.3 / TR.20.3).
+/// Exact native C# (.NET 10) port of peb_frame_model.FrameModel (STAAD PLANE XY, METER-KN, TR G.4.3 / TR.20.3).
 /// </summary>
 public sealed class FrameModel
 {

@@ -11,8 +11,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
-      - name: Build full C# (.NET 8) solution including WPF-UI desktop app
+          global-json-file: global.json
+      - name: Build full C# (.NET 10) solution including WPF-UI desktop app
         run: dotnet build src-dotnet/PebOptimiser.sln -c Release --nologo
       - name: Run xUnit test suite
         run: dotnet test src-dotnet/PebOptimiser.Tests/PebOptimiser.Tests.csproj -c Release --no-build --nologo
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          global-json-file: global.json
       - name: Build and test cross-platform Core + CLI
         run: |
           dotnet build src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release --nologo

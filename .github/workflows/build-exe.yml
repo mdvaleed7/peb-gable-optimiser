@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          global-json-file: global.json
       - name: Build full solution and run xUnit regression suite
         run: |
           dotnet build src-dotnet/PebOptimiser.sln -c Release --nologo
@@ -25,6 +25,9 @@ jobs:
           dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/win-x64/cli --nologo
       - name: Self-test published CLI executable
         run: .\dist\win-x64\cli\PebOptimiser.Cli.exe --optimise --single-span 20
+      - name: Stage exact dependency notices and SHA-256 manifest
+        shell: pwsh
+        run: .\scripts\Stage-WindowsNotices.ps1 -OutputRoot dist/win-x64
       - uses: actions/upload-artifact@v4
         with:
           name: PEB_Gable_Optimiser_win64

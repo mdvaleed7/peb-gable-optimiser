@@ -14,7 +14,7 @@ public sealed record PebOptimisationResult(
     double ElapsedSeconds);
 
 /// <summary>
-/// Multi-core native C# (.NET 8) discrete greedy weight optimiser for PEB gable frames.
+/// Multi-core native C# (.NET 10) discrete greedy weight optimiser for PEB gable frames.
 /// Ports optimiser.py: Union-Find linked variables (h_joint, h_bf, h_zone, h_pl), six-section moment-envelope
 /// re-knotting, shape projection, combination screening, Parallel.For neighbour scans (zero multiprocessing
 /// serialization overhead), Repair -> Trim -> Shake -> final polish -> wider-flange uphill check.

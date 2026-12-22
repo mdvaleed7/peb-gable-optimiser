@@ -43,7 +43,7 @@ public interface IOpenStaadClient : IDisposable
 }
 
 /// <summary>
-/// Native C# (.NET 8) late-bound Windows COM client for Bentley STAAD.Pro (StaadPro.OpenSTAAD).
+/// Native C# (.NET 10) late-bound Windows COM client for Bentley STAAD.Pro (StaadPro.OpenSTAAD).
 /// Eliminates Python comtypes ctypes SAFEARRAY hacks by passing native ByRef double[6] arrays via ParameterModifier.
 /// Never terminates a user-owned STAAD.Pro process on Detach() or Dispose().
 /// </summary>

@@ -58,7 +58,7 @@ public sealed record StaticsCheckRow(
     string Status);
 
 /// <summary>
-/// High-performance native C# (.NET 8) parser for STAAD.Pro .ANL output files
+/// High-performance native C# (.NET 10) parser for STAAD.Pro .ANL output files
 /// (PRINT MEMBER FORCES, PRINT JOINT DISPLACEMENTS, IS800 LSD TRACK 2 CHECK CODE,
 /// BUCKLING FACTORS, error/divergence screening, and support-reaction statics checks).
 /// Matches optimiser.py and openstaad_runner.py semantics 1-to-1.
