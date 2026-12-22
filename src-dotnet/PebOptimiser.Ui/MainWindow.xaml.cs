@@ -12,6 +12,7 @@ using PebOptimiser.Core.Optimisation;
 using PebOptimiser.Core.Staad;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
+using IoPath = System.IO.Path;
 using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace PebOptimiser.Ui;
@@ -22,6 +23,7 @@ public partial class MainWindow : FluentWindow
     private PebDesign _activeDesign;
     private PebEvaluationResult? _latestEval;
     private bool _isBusy;
+    private string? _evaluatedUiSnapshot;
 
     public MainWindow()
     {
@@ -92,9 +94,9 @@ public partial class MainWindow : FluentWindow
         double slope = ParseD(TxtSlope.Text, "Slope");
         double bay = ParseD(TxtBay.Text, "Bay Spacing");
 
-        PebOptimiserInput inp = spans.Length == 1
-            ? PebOptimiserInput.CreateSingleSpanPortal(spans[0], Math.Max(spans[0] * 2.0, bay * 4.0), eave, slope)
-            : PebOptimiserInput.CreateDefaultTwoSpanDemo();
+        if (spans.Length != 1)
+            throw new ArgumentException("The UI does not collect reviewed multi-span wind coefficients. Multi-span sizing is blocked; the old two-span preset is demonstration data only.");
+        PebOptimiserInput inp = PebOptimiserInput.CreateSingleSpanPortal(spans[0], Math.Max(spans[0] * 2.0, bay * 4.0), eave, slope);
 
         inp.Spans = spans;
         inp.EaveHeight = eave;
@@ -115,6 +117,20 @@ public partial class MainWindow : FluentWindow
         inp.Options.ScreenCombos = SwScreen.IsChecked == true;
         inp.Validate();
         return inp;
+    }
+
+    private string UiSnapshot() => string.Join("|", TxtSpans.Text, TxtEave.Text, TxtSlope.Text,
+        TxtBay.Text, CmbCode.SelectedIndex, CmbBaseExt.SelectedIndex, TxtFy.Text, TxtFu.Text,
+        TxtPurlin.Text, TxtFly.Text, TxtVb.Text, TxtLl.Text, TxtSdl.Text, TxtColl.Text, TxtDcTarget.Text,
+        SwStiffeners.IsChecked, SwScreen.IsChecked);
+
+    private bool HasCurrentModel()
+    {
+        if (_latestEval?.Model is not null && _evaluatedUiSnapshot == UiSnapshot()) return true;
+        StatusBanner.Severity = InfoBarSeverity.Warning;
+        StatusBanner.Title = "No Current Evaluated Model";
+        StatusBanner.Message = "Run Check Seed or Optimise again before exporting or screening STAAD.Pro output.";
+        return false;
     }
 
     private void SetBusy(bool busy, string message)
@@ -142,6 +158,7 @@ public partial class MainWindow : FluentWindow
     private void RunCheckSync()
     {
         if (_isBusy) return;
+        _evaluatedUiSnapshot = null;
         try
         {
             _currentInput = BuildInputFromUi();
@@ -149,6 +166,7 @@ public partial class MainWindow : FluentWindow
             var sw = Stopwatch.StartNew();
             _latestEval = PebEvaluator.Evaluate(_currentInput, _activeDesign, computeBuckling: true);
             sw.Stop();
+            _evaluatedUiSnapshot = UiSnapshot();
 
             TxtLog.Clear();
             AppendLog($"=== SEED CHECK: {_currentInput.Name} (IS 800:{_currentInput.DesignCode}) ===");
@@ -166,6 +184,8 @@ public partial class MainWindow : FluentWindow
     private async void Optimise_Click(object sender, RoutedEventArgs e)
     {
         if (_isBusy) return;
+        _evaluatedUiSnapshot = null;
+        string snapshot = UiSnapshot();
         PebOptimiserInput inp;
         int shakePasses;
         try
@@ -193,6 +213,7 @@ public partial class MainWindow : FluentWindow
             var opt = await Task.Run(() => PebSearchOptimiser.Optimise(inp, log: AppendLog, shakePasses: shakePasses));
             _activeDesign = opt.Design;
             _latestEval = opt.Evaluation;
+            _evaluatedUiSnapshot = snapshot;
             AppendLog($"OPTIMISED: ok={opt.Evaluation.Ok} | Weight={opt.Evaluation.WeightKg:F2} kg | Max D/C={opt.Evaluation.MaxRatio:F4} | Evals={opt.FullEvaluations}+{opt.ScreenedEvaluations} | Time={opt.ElapsedSeconds:F2} s");
             UpdateDisplay(opt.Evaluation, opt.ElapsedSeconds, $"Optimised ({opt.FullEvaluations + opt.ScreenedEvaluations} evals)");
         }
@@ -211,13 +232,7 @@ public partial class MainWindow : FluentWindow
 
     private void ExportStd_Click(object sender, RoutedEventArgs e)
     {
-        if (_latestEval?.Model is null)
-        {
-            StatusBanner.Severity = InfoBarSeverity.Warning;
-            StatusBanner.Title = "No Active Model";
-            StatusBanner.Message = "Run Check Seed or Optimise first before exporting STAAD.Pro .std files.";
-            return;
-        }
+        if (_isBusy || !HasCurrentModel()) return;
 
         var dlg = new OpenFolderDialog { Title = "Select Output Folder for STAAD.Pro .std Suite" };
         if (dlg.ShowDialog(this) != true) return;
@@ -225,11 +240,11 @@ public partial class MainWindow : FluentWindow
         try
         {
             var paths = StdExporter.ExportDesignSuite(
-                _latestEval.Model, dlg.FolderName, _currentInput.FlyEvery, _currentInput.Limits.DcTarget,
+                _latestEval!.Model!, IoPath.Combine(dlg.FolderName, $"peb_{Guid.NewGuid():N}"), _currentInput.FlyEvery, _currentInput.Limits.DcTarget,
                 _currentInput.Limits.RafterDefl, _currentInput.Limits.EaveDrift,
                 _latestEval.WeldedLx, _latestEval.StiffenerLayout, includeForcePrints: true);
 
-            AppendLog($"Exported STAAD.Pro suite to {dlg.FolderName}:");
+            AppendLog($"Exported STAAD.Pro suite to {IoPath.GetDirectoryName(paths.UlsPath)}:");
             AppendLog($"  ULS      : {paths.UlsPath}");
             if (paths.Mth1Path is not null) AppendLog($"  ULS MTH1 : {paths.Mth1Path}");
             AppendLog($"  SLS      : {paths.SlsPath}");
@@ -237,7 +252,7 @@ public partial class MainWindow : FluentWindow
 
             StatusBanner.Severity = InfoBarSeverity.Success;
             StatusBanner.Title = "STAAD.Pro .std Suite Exported";
-            StatusBanner.Message = $"Saved ULS, SLS, and Buckling .std models to {dlg.FolderName}";
+            StatusBanner.Message = $"Saved ULS, SLS, and Buckling .std models to {IoPath.GetDirectoryName(paths.UlsPath)}";
         }
         catch (Exception ex)
         {
@@ -249,7 +264,7 @@ public partial class MainWindow : FluentWindow
 
     private async void StaadVerify_Click(object sender, RoutedEventArgs e)
     {
-        if (_isBusy || _latestEval?.Model is null) return;
+        if (_isBusy || !HasCurrentModel()) return;
         var dlg = new OpenFolderDialog { Title = "Select Working Folder for Headless STAAD.Pro Verification" };
         if (dlg.ShowDialog(this) != true) return;
 
@@ -257,7 +272,7 @@ public partial class MainWindow : FluentWindow
         try
         {
             var paths = StdExporter.ExportDesignSuite(
-                _latestEval.Model, dlg.FolderName, _currentInput.FlyEvery, _currentInput.Limits.DcTarget,
+                _latestEval!.Model!, IoPath.Combine(dlg.FolderName, $"peb_{Guid.NewGuid():N}"), _currentInput.FlyEvery, _currentInput.Limits.DcTarget,
                 _currentInput.Limits.RafterDefl, _currentInput.Limits.EaveDrift,
                 _latestEval.WeldedLx, _latestEval.StiffenerLayout, includeForcePrints: true);
 
@@ -270,9 +285,11 @@ public partial class MainWindow : FluentWindow
 
             AppendLog($"STAAD ULS completed in {ulsRun.Elapsed.TotalSeconds:F1} s: {ulsRun.MemberEndForces.Count} force pairs, {ulsRun.CodeChecks.Count} code checks.");
             AppendLog($"STAAD SLS completed in {slsRun.Elapsed.TotalSeconds:F1} s: {slsRun.JointDisplacements.Count} joint displacements.");
-            StatusBanner.Severity = InfoBarSeverity.Success;
-            StatusBanner.Title = "STAAD.Pro Verification Complete";
-            StatusBanner.Message = $"ULS ({ulsRun.CodeChecks.Count} code checks) & SLS ({slsRun.JointDisplacements.Count} displacements) extracted from .ANL.";
+            var evidence = StaadScreening.Assess(_latestEval!.Model!, paths, ulsRun, slsRun, _currentInput.Limits.DcTarget);
+            StatusBanner.Severity = evidence.HasFailure ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
+            StatusBanner.Title = evidence.Title;
+            StatusBanner.Message = evidence.Detail;
+            AppendLog($"{evidence.Title}: {evidence.Detail}");
         }
         catch (Exception ex)
         {
@@ -315,16 +332,14 @@ public partial class MainWindow : FluentWindow
         KpiMaxDc.Text = $"{eval.MaxRatio:F4}";
         KpiGov.Text = gov is not null ? $"{gov.Line} · {gov.Check}" : "—";
         KpiLamCr.Text = double.IsFinite(eval.LamCrGravity) ? $"{eval.LamCrGravity:F2}" : "—";
-        KpiStatus.Text = $"{(eval.Ok ? "PASS" : "FAIL")} ({elapsedSec:F2} s)";
+        KpiStatus.Text = $"{(eval.Ok ? "SCREEN OK" : "SCREEN FAILED")} ({elapsedSec:F2} s)";
 
         ChecksGrid.ItemsSource = eval.Rows.OrderByDescending(r => r.Ratio).ToList();
 
-        string hold = _currentInput.DesignCode == "2026"
-            ? " [IS 800:2026 preliminary hold: verify local/coupled web stability separately]"
-            : "";
-        StatusBanner.Severity = eval.Ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-        StatusBanner.Title = $"{modeLabel}: {(eval.Ok ? "FEASIBLE (PASS)" : "OVERSTRESSED / LIMIT EXCEEDED")}";
-        StatusBanner.Message = $"Weight = {eval.WeightKg:F1} kg | Max D/C = {eval.MaxRatio:F4} ({gov?.Line} {gov?.Check}) | λ_cr = {eval.LamCrGravity:F2}{hold}";
+        StatusBanner.Severity = InfoBarSeverity.Warning;
+        StatusBanner.Title = $"{modeLabel}: {(eval.Ok ? "INTERNAL SCREEN ONLY" : "SCREEN FAILED / NOT ASSESSED")}";
+        StatusBanner.Message = eval.Error ??
+            $"Weight = {eval.WeightKg:F1} kg | Max D/C = {eval.MaxRatio:F4} ({gov?.Line} {gov?.Check}) | λ_cr = {KpiLamCr.Text}. Independent project verification required.";
 
         RenderFrameDiagram();
     }

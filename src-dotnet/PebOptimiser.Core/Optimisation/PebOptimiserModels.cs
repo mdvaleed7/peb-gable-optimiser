@@ -75,6 +75,7 @@ public sealed class WindSpec
     public double Kc { get; set; } = 0.9;
     public double[] Cpi { get; set; } = { 0.2, -0.2 };
     public bool CpeVerified { get; set; } = false;
+    public string? VerifiedMultiSpanInputs { get; set; }
     public List<GableCpeCase> Cases { get; set; } = new();
 }
 
@@ -129,12 +130,23 @@ public sealed class PebOptimiserInput
     public PebLimits Limits { get; set; } = new();
     public PebDesign Seed { get; set; } = new();
 
+    // Match the external coefficient review to the inputs used for the sizing run.
+    public string MultiSpanWindBasis() => FormattableString.Invariant(
+        $"{Roof}|{EaveHeight:R}|{Slope:R}|{Bay:R}|{string.Join(",", Spans.Select(x => x.ToString("R", System.Globalization.CultureInfo.InvariantCulture)))}");
+
     public void Validate()
     {
         if (DesignCode is not ("2007" or "2026"))
             throw new ArgumentException("DesignCode must be '2007' or '2026'.");
-        if (DesignCode == "2026" && Cranes.Count > 0)
-            throw new ArgumentException("IS 800:2026 fork-ended taper analysis cannot verify crane cantilevers.");
+        if (DesignCode == "2026")
+            throw new ArgumentException("IS 800:2026 resistance is not implemented and independently verified. Sizing is blocked rather than running IS 800:2007 in its place.");
+        if (!Wind.CpeVerified || Wind.Cases.Count == 0 || Wind.Cpi.Length == 0 ||
+            Wind.Cpi.Any(c => !double.IsFinite(c)) ||
+            Wind.Cases.Any(c => c.Walls.Length != 2 || c.Roof.Length == 0 ||
+                c.Walls.Any(x => !double.IsFinite(x)) || c.Roof.Any(x => !double.IsFinite(x))))
+            throw new ArgumentException("Sizing requires reviewed, finite wind coefficients; demo, missing and invalid coefficients are blocked.");
+        if (Spans.Length > 1 && Wind.VerifiedMultiSpanInputs != MultiSpanWindBasis())
+            throw new ArgumentException("Multi-span wind coefficients must be reviewed for this exact portal geometry; stale or unverified coefficients are blocked.");
         if (!double.IsFinite(FyMpa) || FyMpa <= 0 || !double.IsFinite(FuMpa) || FuMpa < FyMpa)
             throw new ArgumentException("Steel strengths must be finite with FuMpa >= FyMpa > 0.");
         if (!(Limits.DcTarget > 0 && Limits.DcTarget <= 1.0))

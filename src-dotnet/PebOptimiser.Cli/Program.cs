@@ -6,7 +6,7 @@ using PebOptimiser.Core.Staad;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 string mode = "check";
-bool singleSpan = false;
+bool singleSpan = true;
 double spanM = 20.0;
 string? exportDir = null;
 int? workers = null;
@@ -50,6 +50,13 @@ var inp = singleSpan
     ? PebOptimiserInput.CreateSingleSpanPortal(spanM, spanM * 2.0, 7.0, 0.1)
     : PebOptimiserInput.CreateDefaultTwoSpanDemo();
 
+try { inp.Validate(); }
+catch (ArgumentException ex) { Console.Error.WriteLine($"NOT ASSESSED: {ex.Message}"); return 2; }
+if (runStaad && string.IsNullOrWhiteSpace(exportDir))
+{
+    Console.Error.WriteLine("--staad-verify requires a working folder.");
+    return 2;
+}
 PebDesign activeDesign = inp.Seed;
 PebEvaluationResult eval;
 
@@ -71,10 +78,10 @@ else
 if (!string.IsNullOrEmpty(exportDir) && eval.Model is not null)
 {
     var paths = StdExporter.ExportDesignSuite(
-        eval.Model, exportDir, inp.FlyEvery, inp.Limits.DcTarget,
+        eval.Model, Path.Combine(exportDir, $"peb_{Guid.NewGuid():N}"), inp.FlyEvery, inp.Limits.DcTarget,
         inp.Limits.RafterDefl, inp.Limits.EaveDrift,
         eval.WeldedLx, eval.StiffenerLayout, includeForcePrints: true);
-    Console.WriteLine($"Exported STAAD.Pro suite to: {Path.GetFullPath(exportDir)}");
+    Console.WriteLine($"Exported STAAD.Pro suite to: {Path.GetDirectoryName(paths.UlsPath)}");
     Console.WriteLine($"  ULS:      {paths.UlsPath}");
     if (paths.Mth1Path is not null) Console.WriteLine($"  MTH1:     {paths.Mth1Path}");
     Console.WriteLine($"  SLS:      {paths.SlsPath}");
@@ -87,6 +94,9 @@ if (!string.IsNullOrEmpty(exportDir) && eval.Model is not null)
         var slsRun = HeadlessStaadRunner.RunStd(paths.SlsPath);
         Console.WriteLine($"STAAD ULS complete in {ulsRun.Elapsed.TotalSeconds:F1} s ({ulsRun.MemberEndForces.Count} force pairs, {ulsRun.CodeChecks.Count} code checks)");
         Console.WriteLine($"STAAD SLS complete in {slsRun.Elapsed.TotalSeconds:F1} s ({slsRun.JointDisplacements.Count} displacements)");
+        var evidence = StaadScreening.Assess(eval.Model, paths, ulsRun, slsRun, inp.Limits.DcTarget);
+        Console.WriteLine($"{evidence.Title}: {evidence.Detail}");
+        return evidence.HasFailure ? 1 : 2;
     }
 }
 

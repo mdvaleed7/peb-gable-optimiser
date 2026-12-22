@@ -1,6 +1,6 @@
 # PEB Multi-Span 2D Frame Optimiser & STAAD.Pro Bridge (Pure C# / .NET 8)
 
-**Preliminary sizing only.** A historical 15 m trial passed internally but failed 10 STAAD checks; the corrected web-buckling check rejects it. Internal and STAAD utilisations are not interchangeable. See [validation evidence and limits](docs/engineering/VALIDATION.md).
+**Preliminary sizing only.** The WPF UI and CLI do not size multi-span demo inputs with unreviewed wind coefficients. Core multi-span sizing needs reviewed coefficients and a matching `MultiSpanWindBasis()` snapshot (`VerifiedMultiSpanInputs`). STAAD output screening is not design acceptance: verify MTH1 where applicable, serviceability limits, equilibrium, stability and model parity separately. A historical 15 m trial passed internally but failed 10 STAAD checks; the corrected web-buckling check rejects it. Internal and STAAD utilisations are not interchangeable. See [validation evidence and limits](docs/engineering/VALIDATION.md).
 
 ## Architecture (`src-dotnet/PebOptimiser.sln`)
 
@@ -47,6 +47,6 @@ dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r
 ```
 
 ## IS 800:2026 Review Hold & Limitations
-- **IS 800:2026 draft option:** Preliminary plane welded-I portals only; independent finite-strip checks found lower web-dominated modes in thin sections—require separate local and coupled stability verification. Fork-ended intervals only; no crane cantilevers; Class 4 compression flanges cannot qualify for the shear-susceptible web flange-only route.
+- **IS 800:2026:** sizing is blocked. Analysis-only export fixtures do not implement or verify IS 800:2026 resistance.
 - **Conventions:** Internal units `m`, `kN`, `kN·m`, `MPa`, `kg`; fabrication dimensions in `mm`; STAAD export uses `METER KN`, XY plane, Y up, deeper end first (`TAPERED f1 >= f3`).
 - **STAAD.Pro Verification:** Live STAAD.Pro runs require a licensed Windows STAAD.Pro installation (`SProStaad.exe` or `PEB_STAAD_EXE`). See [`docs/engineering/VALIDATION.md`](docs/engineering/VALIDATION.md) for verified portal comparison evidence.

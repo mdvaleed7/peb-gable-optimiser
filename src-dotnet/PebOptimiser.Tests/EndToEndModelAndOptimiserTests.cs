@@ -2,6 +2,7 @@ using PebOptimiser.Core.Model;
 using PebOptimiser.Core.Optimisation;
 using PebOptimiser.Core.Solver;
 using Xunit;
+using PebOptimiser.Core.Staad;
 
 namespace PebOptimiser.Tests;
 
@@ -17,6 +18,50 @@ public class EndToEndModelAndOptimiserTests
         Assert.Equal(-0.4, cases[0].Roof[1], 3);
         Assert.Equal(new[] { -0.5, -0.5 }, cases[2].Walls);
         Assert.Equal(new[] { -0.8, -0.8 }, cases[2].Roof);
+    }
+
+    [Fact]
+    public void SizingRejectsUnsupportedEditionAndMissingOrStaleMultiSpanWind()
+    {
+        var unsupported = PebOptimiserInput.CreateSingleSpanPortal();
+        unsupported.DesignCode = "2026";
+        var check = PebEvaluator.Evaluate(unsupported, unsupported.Seed);
+        Assert.False(check.Ok);
+        Assert.Contains("resistance is not implemented", check.Error!);
+
+        var demo = PebOptimiserInput.CreateDefaultTwoSpanDemo();
+        Assert.Throws<ArgumentException>(() => demo.Validate());
+        // Synthetic attestation used only to exercise the data gate, not certify demo factors.
+        demo.Wind.CpeVerified = true;
+        demo.Wind.VerifiedMultiSpanInputs = demo.MultiSpanWindBasis();
+        demo.Validate();
+        demo.Spans[0] += 1.0;
+        Assert.Throws<ArgumentException>(() => demo.Validate());
+        demo.Wind.Cases.Clear();
+        Assert.Throws<ArgumentException>(() => demo.Validate());
+    }
+
+    [Fact]
+    public void StaadScreeningFailsOnIncompleteWrongOrOverstressedResults()
+    {
+        var input = PebOptimiserInput.CreateSingleSpanPortal();
+        var model = new FrameModel(input.BuildFrameInput(input.Seed));
+        var paths = new StdExportPaths("uls.std", null, "sls.std", "buckl.std", "map.json");
+        var checks = model.Members.ToDictionary(m => m.Id,
+            m => new CodeCheckResult(m.Id, "PASS", 0.7, model.Uls.First().Lc, "synthetic", false, null, null, null));
+        var joints = (from node in StdExporter.GetSlsCheckNodes(model)
+                      from c in model.Sls
+                      select (node, c.Lc)).ToDictionary(k => k, _ => new JointDisplacement2D(0, 0));
+        HeadlessStaadRunResult Run(string path) => new(path, Path.ChangeExtension(path, ".ANL"),
+            TimeSpan.Zero, "", Array.Empty<string>(), new Dictionary<(int,int),MemberEndForcePair>(),
+            joints, checks, Array.Empty<BucklingFactorLine>());
+        Assert.Contains("NOT VERIFIED", StaadScreening.Assess(model, paths, Run("uls.std"), Run("sls.std"), 1.0).Title);
+        Assert.True(StaadScreening.Assess(model, paths, Run("other.std"), Run("sls.std"), 1.0).HasFailure);
+        int id = model.Members.First().Id;
+        checks[id] = checks[id] with { Ratio = 0.95 };
+        Assert.Contains("FAILED", StaadScreening.Assess(model, paths, Run("uls.std"), Run("sls.std"), 0.9).Title);
+        checks.Remove(id);
+        Assert.True(StaadScreening.Assess(model, paths, Run("uls.std"), Run("sls.std"), 1.0).HasFailure);
     }
 
     [Fact]
