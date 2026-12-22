@@ -167,6 +167,35 @@ public class StaadLayerTests
     }
 
     [Fact]
+    public void IterativeBucklingOnlyReturnsConvergedFactorsForTheRightCase()
+    {
+        string anl = """
+            BUCKLING ITERATIONS FOR CASE NO. 301
+            ITERATION   BUCKLING FACTOR      UPPER BOUND        LOWER BOUND
+                16  3.27680000E+04   1.01000000E+10   3.27680000E+04
+            **WARNING: MAXIMUM STEPS REACHED WITHOUT CONVERGENCE.
+            BUCKLING ITERATIONS FOR CASE NO. 1001
+            ITERATION   BUCKLING FACTOR      UPPER BOUND        LOWER BOUND
+                13  6.98046875E+00   6.98437500E+00   6.97656250E+00
+            STAAD PLANE                                              -- PAGE NO. 6
+                14  6.98046875D+00   6.98437500D+00   6.98046875D+00
+            CONVERGED
+            BUCKLING ITERATIONS FOR CASE NO. 1002
+                14  6.98046875E+00   6.98437500E+00   6.98046875E+00
+            CONVERGED
+            BUCKLING ITERATIONS FOR CASE NO. 1003
+                14  6.98046875E+00   6.98437500E+00   0.00000000E+00
+            CONVERGED
+            END OF THE STAAD.Pro RUN
+            """;
+        var parsed = StaadAnlParser.ParseBucklingFactors(anl);
+        Assert.Equal(new int?[] { 1001, 1002 }, parsed.Select(x => x.LoadCaseAbove));
+        Assert.All(parsed, r => Assert.Equal(6.98046875, Assert.Single(r.Numbers), 8));
+        Assert.Contains("bracket=", parsed[0].Text);
+        Assert.Single(StaadAnlParser.ValidateAnalysisCompletion(anl));
+    }
+
+    [Fact]
     public void CheckStatics_Detects_Equilibrium_And_UnitMismatch_x1000()
     {
         var supports = new[] { 1, 2 };

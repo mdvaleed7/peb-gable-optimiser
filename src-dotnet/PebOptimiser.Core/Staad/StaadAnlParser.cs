@@ -66,7 +66,7 @@ public sealed record StaticsCheckRow(
 public static partial class StaadAnlParser
 {
     private static readonly Regex ErrorLineRegex = new(@"\*+\s*ERROR", RegexOptions.Compiled);
-    private static readonly Regex DivergenceLineRegex = new(@"\b(divergent|not\s+converged)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DivergenceLineRegex = new(@"\b(divergent|not\s+converged|without\s+convergence|non[- ]?convergence|did\s+not\s+converge)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex CommandHeaderRegex = new(@"^\s*\d+\.\s+[A-Z]", RegexOptions.Compiled);
     private static readonly Regex LoadCaseHeadingRegex = new(@"LOAD(?:ING)?\s*(?:CASE)?\s*(?:NO\.?)?\s*(\d{1,6})", RegexOptions.Compiled);
     private static readonly Regex FortranNumberRegex = new(@"[-+]?\d*\.\d+(?:[ED][-+]?\d+)?|[-+]?\d+(?:[ED][-+]?\d+)?", RegexOptions.Compiled);
@@ -346,9 +346,46 @@ public static partial class StaadAnlParser
     {
         var rows = new List<BucklingFactorLine>();
         int? lastLc = null;
+        int? iterativeLc = null;
+        double[]? trial = null;
         foreach (string line in SplitLines(anlText))
         {
-            string upper = line.ToUpperInvariant();
+            string upper = line.ToUpperInvariant().Trim();
+            var iterativeCase = Regex.Match(upper, @"\bBUCKLING ITERATIONS FOR CASE NO\.?\s*(\d+)\b");
+            if (iterativeCase.Success)
+            {
+                iterativeLc = int.Parse(iterativeCase.Groups[1].Value, CultureInfo.InvariantCulture);
+                lastLc = iterativeLc;
+                trial = null;
+                continue;
+            }
+            if (iterativeLc is int lc)
+            {
+                if (DivergenceLineRegex.IsMatch(upper))
+                {
+                    iterativeLc = null;
+                    trial = null;
+                    continue;
+                }
+                if (upper == "CONVERGED")
+                {
+                    // Only a completed bracket is evidence; never emit unconverged trial factors.
+                    if (trial is { } v && v[1] > 0 && v[2] >= v[1] && v[1] >= v[3] && v[3] > 0)
+                        rows.Add(new BucklingFactorLine(lc, FormattableString.Invariant(
+                            $"CONVERGED ITERATIVE BUCKLING: factor={v[1]:G12}, bracket=[{v[3]:G12}, {v[2]:G12}]"),
+                            new[] { v[1] }));
+                    iterativeLc = null;
+                    trial = null;
+                    continue;
+                }
+                // The numeric table can continue across printed page headers.
+                if (Regex.IsMatch(upper, @"^\d+\s+[-+.\dED]+\s+[-+.\dED]+\s+[-+.\dED]+$") &&
+                    TryParseAllDoubles(upper.Replace('D', 'E'), out var parsed) &&
+                    parsed.Length == 4 && parsed.All(double.IsFinite))
+                    trial = parsed;
+                continue;
+            }
+
             var lcMatch = LoadCaseHeadingRegex.Match(upper);
             if (lcMatch.Success)
                 lastLc = int.Parse(lcMatch.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -359,10 +396,11 @@ public static partial class StaadAnlParser
                 foreach (Match nm in FortranNumberRegex.Matches(upper))
                 {
                     string tok = nm.Value.Replace('D', 'E');
-                    if (double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                    if (double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) &&
+                        double.IsFinite(v))
                         nums.Add(v);
                 }
-                rows.Add(new BucklingFactorLine(lastLc, line.Trim(), nums.ToArray()));
+                if (nums.Count > 0) rows.Add(new BucklingFactorLine(lastLc, line.Trim(), nums.ToArray()));
             }
         }
         return rows;
