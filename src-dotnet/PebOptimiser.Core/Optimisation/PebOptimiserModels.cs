@@ -114,6 +114,7 @@ public sealed class PebOptimiserInput
     public string InteriorColumns { get; set; } = "leaning";
     public string BaseExt { get; set; } = "PINNED";
     public string BaseInt { get; set; } = "PINNED";
+    public int BucklingMaxSteps { get; set; } = 15;
     public double FyMpa { get; set; } = 345.0;
     public double FuMpa { get; set; } = 490.0;
     public double QSdlSlope { get; set; } = 0.15;
@@ -136,6 +137,8 @@ public sealed class PebOptimiserInput
 
     public void Validate()
     {
+        if (BucklingMaxSteps is < 1 or > 100)
+            throw new ArgumentException("BucklingMaxSteps must be in [1, 100].");
         if (DesignCode is not ("2007" or "2026"))
             throw new ArgumentException("DesignCode must be '2007' or '2026'.");
         if (DesignCode == "2026")
@@ -169,6 +172,7 @@ public sealed class PebOptimiserInput
         return new FrameInput
         {
             DesignCode = DesignCode,
+            BucklingMaxSteps = BucklingMaxSteps,
             Name = Name,
             Spans = (double[])Spans.Clone(),
             EaveHeight = EaveHeight,

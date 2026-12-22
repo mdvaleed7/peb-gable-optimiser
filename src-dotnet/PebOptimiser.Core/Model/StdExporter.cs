@@ -60,6 +60,8 @@ public static class StdExporter
     public static string BuildStdContent(FrameModel mdl, string kind)
     {
         string k = kind.ToUpperInvariant();
+        if (k == "BUCKLING" && !mdl.Input.BucklingEigen && mdl.Input.BucklingMaxSteps is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(mdl), "Iterative buckling MAXSTEPS must be in [1, 100].");
         var L = BuildHeader(mdl, k);
         var prim = new List<int> { 1, 2 };
         prim.AddRange(mdl.LcLl);
@@ -115,7 +117,7 @@ public static class StdExporter
         {
             "ULS" => "PDELTA 20 ANALYSIS SMALLDELTA PRINT STATICS CHECK",
             "SLS" => "PERFORM ANALYSIS PRINT STATICS CHECK",
-            _ => mdl.Input.BucklingEigen ? "PERFORM BUCKLING EIGEN" : "PERFORM BUCKLING ANALYSIS MAXSTEPS 15"
+            _ => mdl.Input.BucklingEigen ? "PERFORM BUCKLING EIGEN" : $"PERFORM BUCKLING ANALYSIS MAXSTEPS {mdl.Input.BucklingMaxSteps}"
         });
         L.Add("FINISH");
 

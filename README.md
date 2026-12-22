@@ -50,3 +50,10 @@ dotnet publish src-dotnet/PebOptimiser.Cli/PebOptimiser.Cli.csproj -c Release -r
 - **IS 800:2026:** sizing is blocked. Analysis-only export fixtures do not implement or verify IS 800:2026 resistance.
 - **Conventions:** Internal units `m`, `kN`, `kN·m`, `MPa`, `kg`; fabrication dimensions in `mm`; STAAD export uses `METER KN`, XY plane, Y up, deeper end first (`TAPERED f1 >= f3`).
 - **STAAD.Pro Verification:** Live STAAD.Pro runs require a licensed Windows STAAD.Pro installation (`SProStaad.exe` or `PEB_STAAD_EXE`). See [`docs/engineering/VALIDATION.md`](docs/engineering/VALIDATION.md) for verified portal comparison evidence.
+
+### Native STAAD qualification notes
+
+- The internal tapered element integrates sectional axial and strong-axis bending flexibility along the actual start-to-end taper. It uses consistent equivalent loads for uniform member loads and the linearly varying weight of tapered steel. This is still a centroidal 2D beam model, with no tapered shear-deformation, member offsets, lateral-torsional or local/distortional buckling assessment implied.
+- The exported iterative buckling command keeps the 15-step baseline. Use CLI options such as `--export-std <new-folder> --buckling-maxsteps 35` for a separately documented convergence run. This changes only the exported iteration cap and does not certify converged factors or run buckling automatically; inspect the per-case outcome. Do not use a final trial value when the case reports nonconvergence.
+
+On a frozen synthetic 20 m portal, an unchanged native STAAD SLS export/report pair was replayed before and after this solver change. The predeclared comparison limit was 0.10 mm plus 2% of the larger absolute displacement for each component. The midpoint solver exceeded it in 40 of 700 components (1.565 mm largest absolute difference); the integrated solver exceeded it in 0 of 700 (0.04690 mm largest absolute difference). This is one benchmark, not project acceptance. The same solver workflow must still screen model parity, design assumptions, load basis, out-of-plane effects and separately assess any unsupported checks.

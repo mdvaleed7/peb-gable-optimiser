@@ -112,6 +112,7 @@ public sealed class FrameInput
     public double FyMpa { get; init; } = 345.0;
     public double FuMpa { get; init; } = 490.0;
     public bool BucklingEigen { get; init; } = false;
+    public int BucklingMaxSteps { get; init; } = 15;
     public MemberProfile? RafterSrExt { get; init; }
     public MemberProfile? RafterSrInt { get; init; }
     public MemberProfile? RafterSs { get; init; }

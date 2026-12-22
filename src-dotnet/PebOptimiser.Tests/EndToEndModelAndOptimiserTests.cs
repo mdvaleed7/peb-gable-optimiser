@@ -65,6 +65,19 @@ public class EndToEndModelAndOptimiserTests
     }
 
     [Fact]
+    public void BucklingIterationLimitIsExplicitAndDefaultsTo15()
+    {
+        var input = PebOptimiserInput.CreateSingleSpanPortal();
+        var baseline = new FrameModel(input.BuildFrameInput(input.Seed));
+        Assert.Contains("MAXSTEPS 15", StdExporter.BuildStdContent(baseline, "BUCKLING"));
+        input.BucklingMaxSteps = 35;
+        var extended = new FrameModel(input.BuildFrameInput(input.Seed));
+        Assert.Contains("MAXSTEPS 35", StdExporter.BuildStdContent(extended, "BUCKLING"));
+        input.BucklingMaxSteps = 0;
+        Assert.Throws<ArgumentException>(() => input.Validate());
+    }
+
+    [Fact]
     public void TwoSpanFrameModel_GlobalEquilibrium_Exact_For_Every_Primary_LoadCase()
     {
         var inp = PebOptimiserInput.CreateDefaultTwoSpanDemo();

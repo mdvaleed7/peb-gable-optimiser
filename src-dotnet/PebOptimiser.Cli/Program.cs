@@ -12,6 +12,7 @@ string? exportDir = null;
 int? workers = null;
 int shakePasses = 1;
 bool runStaad = false;
+int bucklingSteps = 15;
 
 for (int i = 0; i < args.Length; i++)
 {
@@ -35,13 +36,20 @@ for (int i = 0; i < args.Length; i++)
         case "--workers":
             if (i + 1 < args.Length && int.TryParse(args[i + 1], out int w)) { workers = w; i++; }
             break;
+        case "--buckling-maxsteps":
+            if (i + 1 >= args.Length || !int.TryParse(args[++i], out bucklingSteps) || bucklingSteps is < 1 or > 100)
+            {
+                Console.Error.WriteLine("--buckling-maxsteps requires an integer from 1 to 100.");
+                return 2;
+            }
+            break;
         case "--shake":
             if (i + 1 < args.Length && int.TryParse(args[i + 1], out int sh)) { shakePasses = sh; i++; }
             break;
         case "--help":
         case "-h":
             Console.WriteLine("PebOptimiser.Cli (.NET 8) — Native C# PEB Frame Model, Optimiser & STAAD.Pro Exporter");
-            Console.WriteLine("Usage: PebOptimiser.Cli [--check | --optimise] [--two-span | --single-span <m>] [--workers <N>] [--shake <N>] [--export-std <dir>] [--staad-verify <dir>]");
+            Console.WriteLine("Usage: PebOptimiser.Cli [--check | --optimise] [--two-span | --single-span <m>] [--workers <N>] [--shake <N>] [--buckling-maxsteps <1..100>] [--export-std <dir>] [--staad-verify <dir>]");
             return 0;
     }
 }
@@ -50,6 +58,7 @@ var inp = singleSpan
     ? PebOptimiserInput.CreateSingleSpanPortal(spanM, spanM * 2.0, 7.0, 0.1)
     : PebOptimiserInput.CreateDefaultTwoSpanDemo();
 
+inp.BucklingMaxSteps = bucklingSteps;
 try { inp.Validate(); }
 catch (ArgumentException ex) { Console.Error.WriteLine($"NOT ASSESSED: {ex.Message}"); return 2; }
 if (runStaad && string.IsNullOrWhiteSpace(exportDir))

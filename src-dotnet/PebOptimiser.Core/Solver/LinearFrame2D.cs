@@ -31,6 +31,7 @@ public sealed class LinearFrame2D
         public required double[,] GLocal { get; init; }   // 6x6 geometric per unit compression
         public required double[,] T { get; init; }        // 6x6 local <- global
         public required int[] GlobalDofs { get; init; }   // length 6
+        public TaperedElasticMember? Tapered { get; init; }
         public required int[] ReleasedLocalDofs { get; init; }
         public required int[] FreePos { get; init; }      // -1 if restrained, else index in FreeDofs
         public required double[,] GGlobalFree { get; init; } // 6x6 global Kg = T^T * GLocal * T
@@ -88,7 +89,9 @@ public sealed class LinearFrame2D
             if (shear && Math.Abs(m.Da - m.Db) < 1e-9)
                 asShear = (0.5 * (m.Da + m.Db) - m.Plates.TfIn - m.Plates.TfOut) * m.Plates.Tw;
 
-            double[,] k0 = BuildLocalStiffness(SteelConstants.ESteel, pr.A, pr.Iz, m.Length, asShear);
+            var tapered = Math.Abs(m.F1 - m.F3) >= 1e-9
+                ? new TaperedElasticMember(m.Length, m.F1, m.F3, m.Plates) : null;
+            double[,] k0 = tapered?.Stiffness ?? BuildLocalStiffness(SteelConstants.ESteel, pr.A, pr.Iz, m.Length, asShear);
             int[] rel = relMap.TryGetValue(m.Id, out string? end)
                 ? new[] { end == "START" ? 2 : 5 }
                 : Array.Empty<int>();
@@ -113,7 +116,7 @@ public sealed class LinearFrame2D
 
             Elements[ei] = new ElementData
             {
-                Member = m, KLocal = kCond, K0 = k0, GLocal = gLoc, T = T,
+                Member = m, KLocal = kCond, K0 = k0, GLocal = gLoc, T = T, Tapered = tapered,
                 GlobalDofs = idx, ReleasedLocalDofs = rel, FreePos = fPos, GGlobalFree = gGlob
             };
         }
@@ -193,8 +196,13 @@ public sealed class LinearFrame2D
                 double gamma = SteelConstants.GammaSteel * Model.Input.Loads.SwFactor;
                 for (int i = 0; i < Elements.Length; i++)
                 {
-                    double w = -Model.MemberProps(Elements[i].Member).A * gamma;
-                    AddMemberUdl(i, "GY", fac * w, F, fef);
+                    var e = Elements[i];
+                    var m = e.Member;
+                    if (e.Tapered is null)
+                        AddMemberUdl(i, "GY", -fac * Model.MemberProps(m).A * gamma, F, fef);
+                    else
+                        AddMemberUdl(i, "GY", -fac * Is800Engine.ComputeISection(m.F1, m.Plates).A * gamma,
+                            F, fef, -fac * Is800Engine.ComputeISection(m.F3, m.Plates).A * gamma);
                 }
             }
         }
@@ -491,7 +499,7 @@ public sealed class LinearFrame2D
         for (int i = 0; i < nf; i++) globalU[FreeDofs[i]] = rhs[_pos[i]];
     }
 
-    private void AddMemberUdl(int elIdx, string dir, double w, double[] globalF, double[][] fef)
+    private void AddMemberUdl(int elIdx, string dir, double w, double[] globalF, double[][] fef, double? endW = null)
     {
         var e = Elements[elIdx];
         var (gx, gy) = FrameModel.LoadVector(e.Member, dir, w);
@@ -499,6 +507,12 @@ public sealed class LinearFrame2D
         double qy = gx * e.Member.YHatX + gy * e.Member.YHatY;
         double L = e.Member.Length;
         double[] fRaw = { -qx * L / 2.0, -qy * L / 2.0, -qy * L * L / 12.0, -qx * L / 2.0, -qy * L / 2.0, qy * L * L / 12.0 };
+        if (e.Tapered is not null)
+        {
+            var (gxEnd, gyEnd) = FrameModel.LoadVector(e.Member, dir, endW ?? w);
+            fRaw = e.Tapered.FixedEndForces(qx, gxEnd * e.Member.XHatX + gyEnd * e.Member.XHatY,
+                qy, gxEnd * e.Member.YHatX + gyEnd * e.Member.YHatY);
+        }
         var (_, fe) = Condense(e.K0, fRaw, e.ReleasedLocalDofs);
         for (int a = 0; a < 6; a++) fef[elIdx][a] += fe[a];
         for (int a = 0; a < 6; a++)
