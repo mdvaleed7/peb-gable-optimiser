@@ -6,4 +6,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <OptimizationPreference>Speed</OptimizationPreference>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PebOptimiser.Tests" />
+  </ItemGroup>
 </Project>

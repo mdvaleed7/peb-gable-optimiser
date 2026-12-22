@@ -82,7 +82,8 @@ public static class HeadlessStaadRunner
     public static HeadlessStaadRunResult RunStd(
         string stdPath,
         string? explicitEnginePath = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
     {
         string fullStd = Path.GetFullPath(stdPath);
         if (!File.Exists(fullStd))
@@ -95,7 +96,7 @@ public static class HeadlessStaadRunner
         string anlPath = Path.ChangeExtension(fullStd, ".ANL");
 
         if (File.Exists(anlPath))
-            File.Delete(anlPath);
+            throw new IOException($"Existing STAAD output '{anlPath}' was not replaced. Use a fresh working folder.");
 
         var psi = new ProcessStartInfo
         {
@@ -110,17 +111,18 @@ public static class HeadlessStaadRunner
         psi.ArgumentList.Add(fileName);
         psi.ArgumentList.Add("/h");
 
+        TimeSpan limit = timeout ?? TimeSpan.FromMinutes(30);
+        if (limit <= TimeSpan.Zero || limit.TotalMilliseconds > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive and at most Int32.MaxValue milliseconds.");
+        cancellationToken.ThrowIfCancellationRequested();
         var sw = Stopwatch.StartNew();
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to launch headless STAAD engine '{engineExe}'.");
 
-        TimeSpan limit = timeout ?? TimeSpan.FromMinutes(30);
-        if (!proc.WaitForExit((int)Math.Min(limit.TotalMilliseconds, int.MaxValue)))
-        {
-            try { proc.Kill(entireProcessTree: true); } catch { /* best-effort cleanup */ }
-            throw new TimeoutException($"SProStaad.exe timed out after {limit.TotalSeconds:F0} s on '{fileName}'.");
-        }
+        WaitForExitAndDrainAsync(proc, limit, cancellationToken).GetAwaiter().GetResult();
         sw.Stop();
+        if (proc.ExitCode != 0)
+            throw new InvalidOperationException($"STAAD engine exited with status {proc.ExitCode} on '{fileName}'. Check the isolated run or license availability without changing the application configuration.");
 
         if (!File.Exists(anlPath))
             throw new InvalidOperationException($"STAAD produced no '{Path.GetFileName(anlPath)}'; open '{fileName}' in STAAD.Pro to diagnose.");
@@ -138,5 +140,34 @@ public static class HeadlessStaadRunner
             StaadAnlParser.ParseDisplacements(anlText),
             StaadAnlParser.ParseCodeCheck(anlText),
             StaadAnlParser.ParseBucklingFactors(anlText));
+    }
+
+    // STAAD may write more than the OS pipe buffers. Drain both streams at once, without
+    // accumulating output in memory. The .ANL file remains the engineering evidence.
+    internal static async Task WaitForExitAndDrainAsync(Process process, TimeSpan limit, CancellationToken token)
+    {
+        using var timeout = new CancellationTokenSource(limit);
+        using var combined = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
+        var ct = combined.Token;
+        // Some stream implementations cannot cancel an outstanding OS read until the
+        // writer exits; WaitAsync independently bounds the combined wait.
+        Task stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct);
+        Task stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
+        Task exit = process.WaitForExitAsync(ct);
+        try
+        {
+            await Task.WhenAll(stdout, stderr, exit).WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { /* process already exited */ }
+                catch (System.ComponentModel.Win32Exception) { /* best-effort cleanup */ }
+            }
+            token.ThrowIfCancellationRequested();
+            throw new TimeoutException($"STAAD engine did not exit and drain its output within {limit.TotalSeconds:G} s.");
+        }
     }
 }
